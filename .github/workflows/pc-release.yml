@@ -8,8 +8,10 @@ on:
 permissions:
   contents: write
 
+# (only upstream Yeetbot159/Yeetshot publishes PC releases. In a fork the job is skipped, so it cannot publish one)
 jobs:
   build-and-release:
+    if: github.repository == 'Yeetbot159/Yeetshot'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
