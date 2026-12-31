@@ -1,0 +1,237 @@
+// The C ABI the UWP launcher shell (C++/WinRT) can call in a Blood cdylib:
+//   blood build yscore_abi --emit cdylib --emit-header ys_core.h -o ys_core.dll
+// Index maps (u32): mode 0 auto, 1 series_s, 2 series_x; console 0 unknown, 1 series_s, 2 series_x,
+// 3 series_x_devkit, 4 xbox_one. No heap pointers cross the boundary; buffers are caller-owned.
+// BuildProgress and OptimiseProgress are caller-owned @repr(C) structs; LastRun is an opaque shared std.hot handle
+// (u64) with its file operations done by the Blood core. Output text is UTF-8; an output that is too small returns 0
+// (and does not consume a last-run notice). Calls on one LastRun handle must not overlap: a concurrent call returns 0
+// instead of blocking, so the launcher wrapper serializes them with its mutex, as the C++ LastRun does.
+namespace yscore_abi
+
+// Bump when an existing export's meaning or signature changes, or when a caller must check a new export.
+@export("ys_abi_version")
+pub fn abi_version() -> u32 {
+    2
+}
+
+@export("ys_profile_index")
+pub fn profile_index(mode: u32, console: u32) -> u32 {
+    let p = yscore.profile_for(yscore.mode_from_index(mode), yscore.console_from_index(console))
+    if p.key == "series_x" {
+        1
+    } else {
+        0
+    }
+}
+
+@export("ys_profile_memory_mb")
+pub fn profile_memory_mb(mode: u32, console: u32) -> u64 {
+    yscore.profile_for(yscore.mode_from_index(mode), yscore.console_from_index(console)).memory_mb
+}
+
+@export("ys_compile_jobs")
+pub fn compile_jobs(mode: u32, console: u32) -> u64 {
+    yscore.profile_for(yscore.mode_from_index(mode), yscore.console_from_index(console)).compile_jobs
+}
+
+@export("ys_renderer_memory_cap_mb")
+pub fn renderer_memory_cap_mb(mode: u32, console: u32, expected_limit_bytes: u64) -> u64 {
+    let p = yscore.profile_for(yscore.mode_from_index(mode), yscore.console_from_index(console))
+    yscore.renderer_memory_cap_mb(p, expected_limit_bytes)
+}
+
+// Writes the game's settings/launcher.ini text into `out` and returns its length. Returns 0 when `output_res` is not
+// UTF-8 or `out` is too small (the required size is never returned; callers size for the known text).
+@export("ys_game_settings")
+pub fn game_settings(mode: u32, console: u32, output_res: [u8], mut out: [u8]) -> u64 {
+    let res = std.text.from_utf8_slice(output_res) catch { Malformed { .. } => return 0 }
+    let p = yscore.profile_for(yscore.mode_from_index(mode), yscore.console_from_index(console))
+    let text = yscore.game_settings(p, res)
+    write_text(text, mut out)
+}
+
+// Copies UTF-8 text into `out`; 0 when it does not fit or is empty.
+fn write_text(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() {
+        return 0
+    }
+    let i: u64 = 0
+    while i < bytes.len() {
+        out[i] = bytes[i]
+        i += 1
+    }
+    bytes.len()
+}
+
+// Build progress: reset the state, feed the builder's JSON lines, read the bar and the words over it.
+@export("ys_build_progress_init")
+pub fn build_progress_init(mut s: yscore.BuildProgress) {
+    s.reset()
+}
+
+@export("ys_build_progress_line")
+pub fn build_progress_line(mut s: yscore.BuildProgress, line: [u8]) {
+    s.line(std.text.from_utf8_lossy(line))
+}
+
+@export("ys_build_progress_words")
+pub fn build_progress_words(s: yscore.BuildProgress, mut out: [u8]) -> u64 {
+    write_text(s.words(), mut out)
+}
+
+// The text of `key` in one of the builder's lines, its JSON escapes undone; empty if not there.
+@export("ys_json_text")
+pub fn json_text(line: [u8], key: [u8], mut out: [u8]) -> u64 {
+    let line_text = std.text.from_utf8_lossy(line)
+    let key_text = std.text.from_utf8_lossy(key)
+    write_text(yscore.json_text(line_text, key_text), mut out)
+}
+
+// Optimise ROMFS progress: reset, begin a step (0 copy, 1 downscale, 2 mips, 3 heaps, 4 models, 5 sizes), give the
+// copy's bytes or an optimiser line, read the words over the bar.
+@export("ys_optimise_init")
+pub fn optimise_init(mut s: yscore.OptimiseProgress) {
+    s.reset()
+}
+
+@export("ys_optimise_begin")
+pub fn optimise_begin(mut s: yscore.OptimiseProgress, step: u32) {
+    s.begin_index(step)
+}
+
+@export("ys_optimise_bytes")
+pub fn optimise_bytes(mut s: yscore.OptimiseProgress, done: u64, total: u64) {
+    s.bytes(done, total)
+}
+
+@export("ys_optimise_line")
+pub fn optimise_line(mut s: yscore.OptimiseProgress, line: [u8]) -> u32 {
+    if s.line(std.text.from_utf8_lossy(line)) {
+        1
+    } else {
+        0
+    }
+}
+
+@export("ys_optimise_words")
+pub fn optimise_words(s: yscore.OptimiseProgress, mut out: [u8]) -> u64 {
+    write_text(s.words(), mut out)
+}
+
+// The game's start: its elapsed seconds and whether a line says no picture will come.
+@export("ys_start_words")
+pub fn start_words(seconds: u64, mut out: [u8]) -> u64 {
+    write_text(yscore.start_words(seconds), mut out)
+}
+
+@export("ys_start_failed")
+pub fn start_failed(line: [u8]) -> u32 {
+    if yscore.start_failed(std.text.from_utf8_lossy(line)) {
+        1
+    } else {
+        0
+    }
+}
+
+// The last run: a shared box with the C++ LastRun's state (file, version, status, running) and file operations.
+@export("ys_last_run_new")
+pub fn last_run_new() -> u64 {
+    match std.hot.try_box_new_shared(yscore.LastRun.new("")) {
+        .Ok(h) => h,
+        .Err(_) => 0,
+    }
+}
+
+@export("ys_last_run_free")
+pub fn last_run_free(handle: u64) -> u32 {
+    if std.hot.try_box_drop<yscore.LastRun>(handle) {
+        1
+    } else {
+        0
+    }
+}
+
+@export("ys_last_run_place")
+pub fn last_run_place(handle: u64, file: [u8]) -> u32 {
+    let path = std.text.from_utf8_slice(file) catch { Malformed { .. } => return 0 }
+    let done = std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+        r.place(path)
+    })
+    match done {
+        .Some(_) => 1,
+        .None => 0,
+    }
+}
+
+@export("ys_last_run_started")
+pub fn last_run_started(handle: u64, version: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(version) catch { Malformed { .. } => return 0 }
+    let done = provide { std.sys.SystemFs } {
+        std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+            r.started(text)
+        })
+    }
+    match done {
+        .Some(_) => 1,
+        .None => 0,
+    }
+}
+
+@export("ys_last_run_status")
+pub fn last_run_status(handle: u64, line: [u8]) -> u32 {
+    let text = std.text.from_utf8_slice(line) catch { Malformed { .. } => return 0 }
+    let done = provide { std.sys.SystemFs } {
+        std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+            r.status(text)
+        })
+    }
+    match done {
+        .Some(_) => 1,
+        .None => 0,
+    }
+}
+
+@export("ys_last_run_suspended")
+pub fn last_run_suspended(handle: u64, on: u32) -> u32 {
+    let done = provide { std.sys.SystemFs } {
+        std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+            r.suspended(on != 0)
+        })
+    }
+    match done {
+        .Some(_) => 1,
+        .None => 0,
+    }
+}
+
+@export("ys_last_run_ended")
+pub fn last_run_ended(handle: u64) -> u32 {
+    let done = provide { std.sys.SystemFs } {
+        std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+            r.ended()
+        })
+    }
+    match done {
+        .Some(_) => 1,
+        .None => 0,
+    }
+}
+
+// What to say of the run before, once: writes the message and returns its length, 0 when there is none or `out` is
+// too small (the notice stays for a later call).
+@export("ys_last_run_before")
+pub fn last_run_before(handle: u64, mut out: [u8]) -> u64 {
+    let capacity = out.len()
+    let found = provide { std.sys.SystemFs } {
+        std.hot.try_with_box_mut(handle, |mut r: yscore.LastRun| {
+            r.before_fitting(capacity)
+        })
+    }
+    let text = match found {
+        .Some(.Some(t)) => t,
+        .Some(.None) => return 0,
+        .None => "",
+    }
+    write_text(text, mut out)
+}

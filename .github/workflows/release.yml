@@ -100,7 +100,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
 
-      # (first, so a broken launcher fails before the minutes the builds take; it needs only Visual Studio's cl)
+      # (the Blood core compiler: the launcher's shadow check and build need it)
+      - uses: ./.github/actions/blood-setup
+        if: matrix.part == 'renderer'
+
+      # (first, so a broken launcher fails before the minutes the builds take; it needs only Visual Studio's cl and Blood,
+      #  which the step above sets up, and it runs the Blood shadow parity check too)
       - name: Test the launcher's portable parts
         if: matrix.part == 'renderer'
         shell: pwsh
@@ -265,6 +270,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - uses: ./.github/actions/xbox-setup
+
+      # (Blood 0.0.28, the pinned compiler for blood/: build.ps1 builds ys_core.dll and ys_core.lib with it)
+      - uses: ./.github/actions/blood-setup
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:

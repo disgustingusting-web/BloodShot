@@ -1,0 +1,9 @@
+Package {
+    name: "yscore_abi"
+    version: "0.1.0"
+    deps: [Dep { name: "yscore", source: .Path { path: "../yscore" } }]
+    ffi: Ffi {
+        windows: Link { libs: ["libucrt", "libvcruntime"] }
+        symbols: ["ys_abi_version", "ys_profile_index", "ys_profile_memory_mb", "ys_compile_jobs", "ys_renderer_memory_cap_mb", "ys_game_settings", "ys_build_progress_init", "ys_build_progress_line", "ys_build_progress_words", "ys_json_text", "ys_optimise_init", "ys_optimise_begin", "ys_optimise_bytes", "ys_optimise_line", "ys_optimise_words", "ys_start_words", "ys_start_failed", "ys_last_run_new", "ys_last_run_free", "ys_last_run_place", "ys_last_run_started", "ys_last_run_status", "ys_last_run_suspended", "ys_last_run_ended", "ys_last_run_before"]
+    }
+}

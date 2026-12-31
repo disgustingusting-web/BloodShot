@@ -1,0 +1,60 @@
+// Parity checks for optimise_progress.blood, following xbox/app/test/test_app.cpp (the Optimise ROMFS section).
+namespace yscore
+
+test "Optimise ROMFS: one bar over its steps" {
+    let o = OptimiseProgress.new()
+    assert o.fraction < 0.0
+    assert o.words() == ""
+    o.begin(.Copy)
+    o.bytes(4294967296, 17179869184)
+    assert o.words() == "5%  |  step 1 of 6  |  4.0 of 16.0 GB"
+    o.begin(.Mips)
+    assert o.words() == "30%  |  step 3 of 6"
+    assert o.line("progress: 100/200")
+    assert o.words() == "47%  |  step 3 of 6  |  100 of 200 files"
+    assert !o.line("  500 mip-dropped, 0 skipped")
+    assert !o.line("progress: soon")
+    assert !o.line("")
+    o.begin(.Sizes)
+    assert o.line("progress: 0/0")
+    assert o.line("progress: 9/3")
+    assert o.fraction == 1.0
+    let at = o.fraction
+    o.begin(.Copy)
+    assert o.fraction == at
+}
+
+test "how long the game's start has taken and when no picture will come" {
+    assert start_words(7) == "Starting the game  |  7 s"
+    assert start_words(125) == "Starting the game  |  2 min 05 s"
+    assert start_failed("The Direct3D 12 renderer did not start, so the game has sound and no picture.")
+    assert !start_failed("No picture after 60 seconds: the renderer is still starting")
+    assert !start_failed("rx: the Direct3D 12 back end did not start: Vulkan instead")
+    assert start_failed("rx: device lost")
+}
+
+test "progress line follows sscanf and steps clamp" {
+    let o = OptimiseProgress.new()
+    o.begin(.Downscale)
+    assert o.words() == "20%  |  step 2 of 6"
+    o.bytes(1000, 0)
+    assert o.words() == "20%  |  step 2 of 6"
+    o.bytes(5, 10)
+    assert o.done == 5
+    assert o.total == 10
+    assert o.line("progress:100/ 200 trailing") == true
+    assert o.done == 100
+    assert o.total == 200
+    assert !o.line(" progress: 1/2")
+    assert !o.line("progress: 1 / 2")
+    assert !o.line("progress: x/2")
+    assert !o.line("progress: 1/x")
+    o.begin_index(99)
+    assert o.step == 1
+    let wrapped = OptimiseProgress.new()
+    wrapped.begin(.Mips)
+    assert wrapped.line("progress: -1/5")
+    assert wrapped.done == 5
+    assert wrapped.total == 5
+    assert wrapped.fraction == 0.65
+}

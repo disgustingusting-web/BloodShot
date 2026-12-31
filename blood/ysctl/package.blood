@@ -1,0 +1,6 @@
+Package {
+    name: "ysctl"
+    version: "0.1.0"
+    entry: "ysctl.main"
+    deps: [Dep { name: "yscore", source: .Path { path: "../yscore" } }]
+}

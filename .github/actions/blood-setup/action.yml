@@ -1,0 +1,21 @@
+# The Blood compiler for the launcher's Blood core (blood/): the release pinned in blood/workspace.blood (0.0.28).
+# Downloads the official Windows archive, checks its SHA-256, unpacks it, and sets BLOOD_BIN_DIR for later steps.
+name: Blood 0.0.28
+description: Blood 0.0.28 compiler for blood/ (ys_core.dll and ysctl.exe)
+runs:
+  using: composite
+  steps:
+    - name: Download and unpack Blood 0.0.28
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $zip = "$env:RUNNER_TEMP\blood-0.0.28-windows-x86_64.zip"
+        $dir = "$env:RUNNER_TEMP\blood-0.0.28"
+        Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip' -OutFile $zip -MaximumRetryCount 6 -RetryIntervalSec 10
+        $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if ($sha -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') { throw "Blood 0.0.28 zip: sha256 $sha is not the pinned one" }
+        Expand-Archive $zip -DestinationPath $dir -Force
+        if (-not (Test-Path "$dir\bin\blood.exe")) { throw 'no blood.exe in the Blood 0.0.28 zip' }
+        & "$dir\bin\blood.exe" --version
+        if ($LASTEXITCODE) { throw "Blood did not start ($LASTEXITCODE)" }
+        "BLOOD_BIN_DIR=$dir\bin" | Out-File -FilePath $env:GITHUB_ENV -Append

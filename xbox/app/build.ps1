@@ -2,6 +2,7 @@
 #     powershell -ExecutionPolicy Bypass -File xbox\app\build.ps1 [-Version 1.2.3.0] [-Mesa <folder>] [-Mingw <folder>]
 #                                                               [-Renderer <longshot_vk.dll>] [-RendererD3D12 <longshot_d3d12.dll>]
 #                                                               [-Dxil <dxil.dll>] [-NoTools] [-Builder <longshot-builder.exe>]
+#                                                               [-Blood <blood.exe>]
 #
 # The package holds what is the same for every player and holds nothing of the game: the launcher, the TLS slot, Mesa's
 # Dozen (vulkan_dzn.dll, dxil.dll: mesa-dist-win's x64 folder), llvm-mingw's C++ runtime (the game module's and the
@@ -12,7 +13,10 @@
 # end also needs Mesa's spirv_to_dxil.dll (third_party/mesa-spirv-to-dxil/bin, in the repository) and Windows' DXIL
 # signer dxil.dll beside it: without the first it draws nothing, without the second it cannot make its shader-model 6
 # pipelines. The launcher's Renderer row picks which renderer the game uses, and its default follows what the package
-# carries.
+# carries. The launcher also links the Blood core built from blood/ by Blood 0.0.28 (-Blood, BLOOD_BIN_DIR, PATH or
+# the usual install folder): build.ps1 builds blood\build\ys_core.dll, ys_core.lib, ys_core.h and ysctl.exe first, then
+# puts ys_core.dll and its MIT notice blood-LICENSE.txt beside Longshot.exe. ys_core.dll links the C runtime statically
+# (blood\yscore_abi\package.blood), so the package root needs no app-local vcruntime140.dll.
 param(
     [string]$Version = '1.0.0.0',
     [string]$Mesa = $(if ($env:LONGSHOT_MESA) { $env:LONGSHOT_MESA } else { 'D:\longshot-tools\mesa-eval\x\x64' }),
@@ -29,12 +33,16 @@ param(
     [switch]$NoTools,        # (a launcher-only or developers' package: no on-console build tools)
     [switch]$IncludeTools,   # (older scripts passed this to ask for the tools: they are bundled unless -NoTools)
     [string]$Builder = '',   # (a Windows longshot-builder.exe, copied into the package as tools/longshot-builder.exe)
+    [string]$Blood = '',     # (blood.exe for the Blood core in blood/: defaults to BLOOD_BIN_DIR, PATH, then the usual install folder)
     [string]$PythonVenv = 'D:\longshot-tools\venv',
     [string]$PythonHome = 'C:\Program Files\Python314'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\common.ps1')
 Enter-VsEnv
+
+# (the Blood core (blood/): ys_core.dll for the launcher's C ABI, its generated header and import library, and ysctl.exe)
+$bloodOut = Build-BloodCore (Get-BloodExe -Blood $Blood)
 
 $obj = Join-Path $XboxOut 'app-obj'
 $pkg = Join-Path $XboxOut 'app-pkg'
@@ -45,16 +53,30 @@ $sdkInc = Join-Path (Split-Path (Split-Path (Get-SdkBin))) '..\Include' | Resolv
 $ver = Split-Path (Split-Path (Get-SdkBin)) -Leaf
 $cppwinrt = Join-Path $sdkInc "$ver\cppwinrt"
 $src = 'launcher.cpp', 'platform.cpp', 'present.cpp', 'modules.cpp', 'dcomp_shim.cpp', 'profiles.cpp', 'game_files.cpp',
-    'settings.cpp' |
+    'settings.cpp', 'blood_shadow.cpp' |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $src += Join-Path $PSScriptRoot '..\loader\pe_loader.c'
 
 # (/STACK: what a thread gets that names no size, the graphics driver's own and the renderer's workers, which translate shaders and call
 # the driver's compiler. 8 MB as the PC's executable has (builder/crates/build-compile): it was Windows' 1 MB. Only reserved)
-cl /nologo /MP /std:c++20 /EHsc /O2 /MT /W3 /permissive- /utf-8 /DUNICODE /D_UNICODE /I $cppwinrt /Fo"$obj\\" $src `
+# (ys_core.lib is the Blood core's import library and /I blood\build its generated header: the shadow calls in
+#  blood_shadow.cpp; the C++ path stays active)
+cl /nologo /MP /std:c++20 /EHsc /O2 /MT /W3 /permissive- /utf-8 /DUNICODE /D_UNICODE /I $cppwinrt "/I$bloodOut" /Fo"$obj\\" $src `
     /link /SUBSYSTEM:WINDOWS /APPCONTAINER /STACK:8388608 /OUT:"$pkg\Longshot.exe" `
-    WindowsApp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib xaudio2.lib
+    WindowsApp.lib d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib xaudio2.lib "$bloodOut\ys_core.lib"
 if ($LASTEXITCODE) { throw "Longshot.exe did not build ($LASTEXITCODE)" }
+
+# (the Blood core DLL and its MIT notice, beside Longshot.exe: ys_core.dll links the C runtime statically and
+#  Longshot.exe is /MT, so the package root carries no app-local vcruntime140.dll)
+Copy-Item (Join-Path $bloodOut 'ys_core.dll') $pkg
+Copy-Item (Join-Path $RepoRoot 'blood\LICENSE') (Join-Path $pkg 'blood-LICENSE.txt')
+if (-not (Test-Path (Join-Path $pkg 'ys_core.dll')) -or -not (Test-Path (Join-Path $pkg 'blood-LICENSE.txt'))) {
+    throw 'ys_core.dll or blood-LICENSE.txt did not reach the package'
+}
+$rootCrt = @(Get-ChildItem $pkg -File -Filter 'vcruntime140*.dll' -ErrorAction SilentlyContinue)
+if ($rootCrt.Count) {
+    throw "the package root has $($rootCrt[0].Name): ys_core.dll links the C runtime statically"
+}
 
 # (a real TLS index from Windows for the modules loaded by hand that have thread-locals: Dozen's, xbox/loader)
 cl /nologo /O2 /MT /W4 /Fo"$obj\\" (Join-Path $PSScriptRoot 'tls_slot.c') /LD /link /APPCONTAINER /OUT:"$pkg\longshot_tls.dll" /IMPLIB:"$obj\longshot_tls.lib"

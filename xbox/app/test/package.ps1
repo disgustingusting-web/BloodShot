@@ -22,7 +22,9 @@ try {
 } finally {
     $zip.Dispose()
 }
-$required = @('appxmanifest.xml', 'longshot.exe', 'longshot_tls.dll', 'libc++.dll', 'libunwind.dll')
+# (ys_core.dll is the Blood core the launcher links (blood/): it links the C runtime statically, as /MT Longshot.exe does,
+#  so the package root carries no app-local vcruntime140.dll; blood-LICENSE.txt is Blood's MIT notice)
+$required = @('appxmanifest.xml', 'longshot.exe', 'longshot_tls.dll', 'libc++.dll', 'libunwind.dll', 'ys_core.dll', 'blood-LICENSE.txt')
 if (-not $NoTools) {
     # (the on-console build the Build row runs: a standalone CPython, llvm-mingw, and the sources it compiles)
     # Everything the builder and the optimisers open or start: the console has no other copy and downloads none
@@ -55,10 +57,30 @@ if ($Vulkan) {
 # (a '%2B' left after one decoding was encoded twice: the console would have the file under the wrong name)
 $twice = @($entries.Keys | Where-Object { $_ -match '%2b' })
 if ($twice.Count) { throw "$($twice.Count) names are encoded twice ($($twice[0])): the toolchain packed was unpacked from an .msix" }
+# (ys_core.dll is static-CRT: no app-local vcruntime140*.dll at the package root; tools/python keeps its own copy for Python)
+$rootCrt = @($entries.Keys | Where-Object { $_ -match '^vcruntime140[^/]*\.dll$' })
+if ($rootCrt.Count) { throw "the package root carries $($rootCrt[0]): ys_core.dll uses the static CRT" }
 $missing = @($required | Where-Object { -not $entries.ContainsKey($_.ToLower()) })
 $missing += @($patterns | Where-Object { $p = $_; -not ($entries.Keys | Where-Object { $_ -like $p } | Select-Object -First 1) })
 if ($missing.Count) {
     throw "the package lacks $($missing -join ', ')"
+}
+# (no root vcruntime140.dll is not enough: ys_core.dll must really link the static CRT, with every named import in
+# WindowsApp.lib and none in vcruntime140.dll or the UCRT API sets. CI has the Windows SDK and Python this uses)
+$coreTmp = Join-Path ([System.IO.Path]::GetTempPath()) 'longshot-ys-core-check.dll'
+try {
+    $z = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $Msix))
+    try {
+        $coreEntry = $z.Entries | Where-Object { [System.Uri]::UnescapeDataString($_.FullName).ToLower() -eq 'ys_core.dll' } | Select-Object -First 1
+        if (-not $coreEntry) { throw 'the package has no ys_core.dll' }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($coreEntry, $coreTmp, $true)
+    } finally {
+        $z.Dispose()
+    }
+    python -I (Join-Path $RepoRoot 'xbox\tools\uwp_gap.py') --pe $coreTmp --strict
+    if ($LASTEXITCODE) { throw 'ys_core.dll imports functions outside WindowsApp.lib (the static-CRT/UWP check failed)' }
+} finally {
+    Remove-Item $coreTmp -ErrorAction SilentlyContinue
 }
 # (the Build row runs tools/longshot-builder.exe as a Win32 process on the console: it must be self-contained, not
 # importing libc++.dll or libunwind.dll, which the console has nowhere to find. longshot_builder.py check reads the

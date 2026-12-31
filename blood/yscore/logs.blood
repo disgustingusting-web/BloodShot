@@ -1,0 +1,251 @@
+// Log scanners for the files a YeetShot run leaves behind: launcher.log (text) and the builder's build.log
+// (one JSON object per line). This is a new Blood-only component, not a C++ translation. It keeps the field
+// names of the builder's stable NDJSON records and scans them without allocating a parser tree; a production
+// version can move to std.json.Cursor once the record set is frozen.
+namespace yscore
+
+pub struct LauncherScan {
+    pub sections: u64
+    pub status_lines: u64
+    pub stalls: u64
+    pub builds_started: u64
+    pub builds_ended: u64
+    pub build_failures: u64
+    pub plays: u64
+    pub crashes: u64
+    pub suspends: u64
+    pub last_status: str
+    pub last_stall_frame: Option<u64>
+    pub frames_shown: Option<u64>
+    pub frames_asked: Option<u64>
+    pub memory_in_use_mb: Option<u64>
+    pub memory_peak_mb: Option<u64>
+    pub memory_limit_mb: Option<u64>
+}
+
+pub struct BuildScan {
+    pub done: bool
+    pub done_seconds: f64
+    pub units: u64
+    pub cached: u64
+    pub failed: u64
+    pub retried: u64
+    pub warnings: u64
+    pub errors: u64
+    pub plan_changed: Option<u64>
+    pub plan_total: Option<u64>
+}
+
+fn digits_at(s: str, start: u64) -> Option<u64> {
+    if start >= s.len() {
+        return .None
+    }
+    let first = s.byte(start)
+    if first < 48 || first > 57 {
+        return .None
+    }
+    let i = start
+    let value: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            break
+        }
+        value = value * 10 + (c - 48).to_u64()
+        i += 1
+    }
+    .Some(value)
+}
+
+fn number_after(s: str, marker: str) -> Option<u64> {
+    if marker.is_empty() || !s.contains(marker) {
+        return .None
+    }
+    let at = s.find(marker) ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .None
+    }
+    digits_at(s, at + marker.len())
+}
+
+fn number_before(s: str, marker: str) -> Option<u64> {
+    if marker.is_empty() || !s.contains(marker) {
+        return .None
+    }
+    let at = s.find(marker) ?? std.u64.MAX
+    if at == std.u64.MAX || at == 0 {
+        return .None
+    }
+    let i = at
+    while i > 0 {
+        let c = s.byte(i - 1)
+        if c < 48 || c > 57 {
+            break
+        }
+        i -= 1
+    }
+    if i == at {
+        return .None
+    }
+    digits_at(s, i)
+}
+
+// A JSON number after the marker (digits, sign, dot or exponent), parsed as f64.
+fn float_after(s: str, marker: str) -> Option<f64> {
+    if marker.is_empty() || !s.contains(marker) {
+        return .None
+    }
+    let at = s.find(marker) ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return .None
+    }
+    let start = at + marker.len()
+    let end = start
+    while end < s.len() {
+        let c = s.byte(end)
+        let is_digit = c >= 48 && c <= 57
+        let is_other = c == 46 || c == 45 || c == 43 || c == 101 || c == 69
+        if is_digit || is_other {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end == start {
+        return .None
+    }
+    let token = s[start..end]
+    .Some(std.num.parse_f64(token) ?? 0.0)
+}
+
+fn count_occurrences(s: str, needle: str) -> u64 {
+    if needle.is_empty() {
+        return 0
+    }
+    let from: u64 = 0
+    let n: u64 = 0
+    while from < s.len() {
+        let at = s.find_from(needle, from) ?? std.u64.MAX
+        if at == std.u64.MAX {
+            break
+        }
+        n += 1
+        from = at + needle.len()
+    }
+    n
+}
+
+// The frame count in a status line ("... N frames shown of ...").
+pub fn frames_in(line: str) -> Option<u64> {
+    number_before(line, " frames shown")
+}
+
+// Parse launcher.log: section headers, status lines, picture stalls, Build/Play lines, crashes and suspends.
+pub fn scan_launcher(text: str) -> LauncherScan {
+    let sections: u64 = 0
+    let status_lines: u64 = 0
+    let stalls: u64 = 0
+    let builds_started: u64 = 0
+    let builds_ended: u64 = 0
+    let build_failures: u64 = 0
+    let plays: u64 = 0
+    let crashes: u64 = 0
+    let suspends: u64 = 0
+    let last_status = ""
+    let last_stall_frame: Option<u64> = .None
+    for line in text.lines() {
+        if line.starts_with("====") {
+            sections += 1
+        }
+        if line.contains("  status: ") {
+            status_lines += 1
+            last_status = line.clone()
+        }
+        if line.contains("THE PICTURE STANDS STILL") {
+            stalls += 1
+            match number_after(line, " at frame ") {
+                .Some(f) => last_stall_frame = .Some(f),
+                .None => {},
+            }
+        }
+        if line.contains("Build: ended with") {
+            builds_ended += 1
+            let code = number_after(line, "Build: ended with ") ?? 0
+            if code != 0 {
+                build_failures += 1
+            }
+        } else if line.contains("Build: ROMFS") {
+            builds_started += 1
+        }
+        if line.contains("Play: this game was built by") {
+            plays += 1
+        }
+        if line.contains("stopped without being closed") {
+            crashes += 1
+        }
+        if line.contains("The console suspends the app.") {
+            suspends += 1
+        }
+    }
+    let frames_shown: Option<u64> = .None
+    let frames_asked: Option<u64> = .None
+    let memory_in_use_mb: Option<u64> = .None
+    let memory_peak_mb: Option<u64> = .None
+    let memory_limit_mb: Option<u64> = .None
+    if !last_status.is_empty() {
+        frames_shown = number_before(last_status, " frames shown")
+        frames_asked = number_after(last_status, " frames shown of ")
+        memory_in_use_mb = number_before(last_status, " MB in use")
+        memory_peak_mb = number_after(last_status, " MB in use (most ")
+        memory_limit_mb = number_after(last_status, ") of ")
+    }
+    LauncherScan {
+        sections: sections,
+        status_lines: status_lines,
+        stalls: stalls,
+        builds_started: builds_started,
+        builds_ended: builds_ended,
+        build_failures: build_failures,
+        plays: plays,
+        crashes: crashes,
+        suspends: suspends,
+        last_status: last_status,
+        last_stall_frame: last_stall_frame,
+        frames_shown: frames_shown,
+        frames_asked: frames_asked,
+        memory_in_use_mb: memory_in_use_mb,
+        memory_peak_mb: memory_peak_mb,
+        memory_limit_mb: memory_limit_mb,
+    }
+}
+
+// Parse the builder's NDJSON log: unit results, compile plan, warnings/errors and the final done record.
+pub fn scan_build(text: str) -> BuildScan {
+    let done = false
+    let done_seconds: f64 = 0.0
+    let plan_changed: Option<u64> = .None
+    let plan_total: Option<u64> = .None
+    for line in text.lines() {
+        if line.contains("\"type\":\"compile_plan\"") {
+            plan_changed = number_after(line, "\"changed\":")
+            plan_total = number_after(line, "\"total\":")
+        }
+        if line.contains("\"type\":\"done\"") {
+            done = true
+            done_seconds = float_after(line, "\"seconds\":") ?? 0.0
+        }
+    }
+    BuildScan {
+        done: done,
+        done_seconds: done_seconds,
+        units: count_occurrences(text, "\"type\":\"unit\""),
+        cached: count_occurrences(text, "\"result\":\"cached\""),
+        failed: count_occurrences(text, "\"result\":\"failed\""),
+        retried: count_occurrences(text, "\"result\":\"retried\""),
+        warnings: count_occurrences(text, "\"type\":\"warning\""),
+        errors: count_occurrences(text, "\"type\":\"error\""),
+        plan_changed: plan_changed,
+        plan_total: plan_total,
+    }
+}
+

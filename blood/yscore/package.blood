@@ -1,0 +1,4 @@
+Package {
+    name: "yscore"
+    version: "0.1.0"
+}

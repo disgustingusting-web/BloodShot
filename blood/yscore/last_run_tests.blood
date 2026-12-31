@@ -1,0 +1,114 @@
+// Parity checks for last_run.blood, following xbox/app/test/test_app.cpp (the game's last run section).
+namespace yscore
+
+test "last run message only for a run that did not close" {
+    let said = last_run_message("running", "v4.0.43.0", "status: 22:05:09, 3:00 in: 4100 MB in use")
+    assert said == "The last game (app v4.0.43.0) stopped without being closed: a crash, or the console ended it. Its last status: status: 22:05:09, 3:00 in: 4100 MB in use. Send longshot_log.txt (longshot_log_previous.txt once you have pressed Play again) with this file."
+    assert last_run_message("crashed", "v", "s") ==
+        "The last game (app v) stopped without being closed: a crash, or the console ended it. Its last status: s. Send longshot_log.txt (longshot_log_previous.txt once you have pressed Play again) with this file."
+    assert last_run_message("suspended", "v", "s") == ""
+    assert last_run_message("", "v", "s") == ""
+}
+
+test "the game's last run: what the next start says of one that nobody closed" {
+    provide { std.sys.MemFs } {
+        let file = "/last_run.txt"
+        let fresh = LastRun.new(file)
+        assert fresh.before() == ""
+
+        let run = LastRun.new(file)
+        run.status("status: too early")
+        assert !std.sys.Fs.exists(file)?
+        run.started("v4.0.43.0")
+        run.status("status: 22:05:09, 3:00 in: 4100 MB in use")
+        assert run.before() == ""
+        assert std.sys.Fs.exists(file)?
+        assert std.sys.Fs.read_text(file)? == "running\nv4.0.43.0\nstatus: 22:05:09, 3:00 in: 4100 MB in use\n0\n"
+
+        let observer = LastRun.new(file)
+        let said = observer.before()
+        assert said.contains("v4.0.43.0")
+        assert said.contains("4100 MB in use")
+        let again = LastRun.new(file)
+        assert again.before() == ""
+
+        let frozen = LastRun.new(file)
+        frozen.started("v")
+        frozen.suspended(true)
+        assert std.sys.Fs.read_text(file)? == "suspended\nv\nnone yet\n0\n"
+        let after_frozen = LastRun.new(file)
+        assert after_frozen.before() == ""
+
+        let resumed = LastRun.new(file)
+        resumed.started("v")
+        resumed.suspended(true)
+        resumed.suspended(false)
+        assert std.sys.Fs.read_text(file)? == "running\nv\nnone yet\n0\n"
+        let after_resumed = LastRun.new(file)
+        assert after_resumed.before() != ""
+
+        let crashed = LastRun.new(file)
+        crashed.started_with_free("v1", 42)
+        assert crashed.crashed() && !crashed.crashed()
+        crashed.suspended(true)
+        assert std.sys.Fs.read_text(file)? == "crashed\nv1\nnone yet\n42\n"
+        let after_crashed = LastRun.new(file)
+        assert after_crashed.before() != ""
+        let again_crashed = LastRun.new(file)
+        assert again_crashed.before() == ""
+
+        let closed = LastRun.new(file)
+        closed.started("v")
+        closed.ended()
+        closed.status("status: late")
+        closed.suspended(false)
+        assert !std.sys.Fs.exists(file)?
+        let after_closed = LastRun.new(file)
+        assert after_closed.before() == ""
+    }
+}
+
+test "last run file text handles partial lines and place" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/partial.txt", "running\n\nstatus: last")?
+        let partial = LastRun.new("/partial.txt")
+        let said = partial.before()
+        assert said.contains("app )")
+        assert said.contains("status: last")
+        assert !std.sys.Fs.exists("/partial.txt")?
+
+        let moved = LastRun.new("/old.txt")
+        moved.place("/new.txt")
+        moved.started("v2")
+        assert !std.sys.Fs.exists("/old.txt")?
+        assert std.sys.Fs.read_text("/new.txt")? == "running\nv2\nnone yet\n0\n"
+
+        let empty_path = LastRun.new("")
+        empty_path.started("v3")
+        assert empty_path.before() == ""
+        empty_path.ended()
+    }
+}
+
+test "a buffer too small to hold the last run notice keeps it for the next ask" {
+    provide { std.sys.MemFs } {
+        let file = "/notice.txt"
+        let run = LastRun.new(file)
+        run.started("v1")
+        run.status("status: long enough to need room")
+        let observer = LastRun.new(file)
+        assert observer.before_fitting(4) is .None
+        assert std.sys.Fs.exists(file)?
+        let next = LastRun.new(file)
+        let fits = next.before_fitting(256)
+        let said = match fits {
+            .Some(t) => t,
+            .None => "",
+        }
+        assert said.contains("app v1")
+        assert said.contains("long enough to need room")
+        assert !std.sys.Fs.exists(file)?
+        let after = LastRun.new(file)
+        assert after.before() == ""
+    }
+}

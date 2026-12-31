@@ -1,0 +1,149 @@
+// Parity checks for settings.blood, following xbox/app/test/test_app.cpp (launcher.ini section).
+namespace yscore
+
+test "launcher.ini writes its four base lines in order and round-trips" {
+    let s = AppSettings.new()
+    s.mode = .SeriesX
+    s.renderer = .D3d12
+    s.romfs = "E:\\OoT\\romfs"
+    s.exefs = "E:\\OoT\\exefs"
+    let text = format_settings(s)
+    assert text == "mode=series_x\nrenderer=d3d12\nromfs=E:\\OoT\\romfs\nexefs=E:\\OoT\\exefs\n"
+    let back = parse_settings(text)
+    assert back.mode == .SeriesX
+    assert back.renderer == .D3d12
+    assert back.romfs == "E:\\OoT\\romfs"
+    assert back.exefs == "E:\\OoT\\exefs"
+}
+
+test "parse reads CRLF, empty folders, junk values and the legacy game= line" {
+    let crlf = parse_settings("mode=auto\r\nrenderer=vulkan\r\nromfs=D:\\g\\romfs\r\nexefs=\r\n")
+    assert crlf.mode == .Automatic
+    assert crlf.renderer == .VulkanDozen
+    assert crlf.romfs == "D:\\g\\romfs"
+    assert crlf.exefs == ""
+    let junk = parse_settings("mode=series_z\nrenderer=metal\n")
+    assert junk.mode == .Automatic
+    assert junk.renderer == .VulkanDozen
+    let legacy = parse_settings("game=D:\\games\\OoT\n")
+    assert legacy.romfs == "D:\\games\\OoT\\romfs"
+    assert legacy.exefs == "D:\\games\\OoT\\exefs"
+    let trailing = parse_settings("game=D:\\games\\OoT\\\n")
+    assert trailing.romfs == "D:\\games\\OoT\\romfs"
+    let separate = parse_settings("game=D:\\old\nromfs=E:\\new\\romfs\n")
+    assert separate.romfs == "E:\\new\\romfs"
+    assert separate.exefs == "D:\\old\\exefs"
+}
+
+test "all Graphics and Advanced tuning settings round-trip" {
+    let custom = AppSettings.new()
+    custom.mode = .SeriesS
+    custom.renderer = .D3d12
+    custom.output_res = "1536x864"
+    custom.shadow_res = 512
+    custom.rt_pool_mb = 768
+    custom.vram_budget_mb = 512
+    custom.tex_budget_mb = 32
+    custom.max_rt_dim = 1600
+    custom.max_vol_dim = 256
+    custom.max_vol_depth = 64
+    custom.hard_limit_mb = 4800
+    custom.skip_title = true
+    custom.skip_movies = true
+    custom.reclaim_zero = false
+    custom.split_sparse = false
+    custom.vram_log = true
+    custom.build_storage = "internal"
+    let text = format_settings(custom)
+    assert text == "mode=series_s\nrenderer=d3d12\nromfs=\nexefs=\noutput_res=1536x864\nshadow_res=512\nrt_pool_mb=768\nvram_budget_mb=512\ntex_budget_mb=32\nmax_rt_dim=1600\nmax_vol_dim=256\nmax_vol_depth=64\nhard_limit_mb=4800\nskip_title=1\nskip_movies=1\nreclaim_zero=0\nsplit_sparse=0\nvram_log=1\nbuild_storage=internal\n"
+    let parsed = parse_settings(text)
+    assert parsed == custom
+}
+
+test "reset_tuning_defaults keeps mode, renderer and folders" {
+    let s = AppSettings.new()
+    s.mode = .SeriesS
+    s.renderer = .D3d12
+    s.romfs = "E:\\g\\romfs"
+    s.exefs = "E:\\g\\exefs"
+    s.build_storage = "internal"
+    s.output_res = "1536x864"
+    s.rt_pool_mb = 768
+    s.vram_budget_mb = 512
+    s.tex_budget_mb = 32
+    s.max_rt_dim = 1600
+    s.max_vol_dim = 256
+    s.max_vol_depth = 64
+    s.hard_limit_mb = 4800
+    s.skip_title = true
+    s.skip_movies = true
+    s.reclaim_zero = false
+    s.split_sparse = false
+    s.vram_log = true
+    reset_tuning_defaults(mut s)
+    assert s.mode == .SeriesS
+    assert s.renderer == .D3d12
+    assert s.romfs == "E:\\g\\romfs"
+    assert s.exefs == "E:\\g\\exefs"
+    assert s.build_storage == "internal"
+    assert s.output_res == "1280x720"
+    assert s.rt_pool_mb == 0
+    assert s.vram_budget_mb == 0
+    assert s.tex_budget_mb == 512
+    assert s.max_rt_dim == 1024
+    assert s.max_vol_dim == 128
+    assert s.max_vol_depth == 0
+    assert s.hard_limit_mb == 5024
+    assert !s.skip_title && !s.skip_movies && s.reclaim_zero && s.split_sparse && !s.vram_log
+}
+
+test "invalid values fall back and booleans accept words" {
+    let s = parse_settings("shadow_res=notanumber\nrt_pool_mb=9999\ntex_budget_mb=1\nmax_rt_dim=100\nhard_limit_mb=10\noutput_res=800x600\nbuild_storage=cloud\nskip_title=on\nskip_movies=off\nreclaim_zero=maybe\nsplit_sparse=0\nvram_log=1\n")
+    assert s.shadow_res == 1024
+    assert s.rt_pool_mb == 0
+    assert s.tex_budget_mb == 512
+    assert s.max_rt_dim == 1024
+    assert s.hard_limit_mb == 5024
+    assert s.output_res == "1280x720"
+    assert s.build_storage == "external"
+    assert s.skip_title
+    assert !s.skip_movies
+    assert s.reclaim_zero
+    assert !s.split_sparse
+    assert s.vram_log
+}
+
+test "integer parsing follows C strtol like the fork" {
+    let s = parse_settings("shadow_res=+1024x\nmax_rt_dim= 2048 \ntex_budget_mb=-512\nmax_vol_dim=99999999999999999999999999\nrt_pool_mb=-0\nshadow_res2=x\n")
+    assert s.shadow_res == 1024
+    assert s.max_rt_dim == 2048
+    assert s.tex_budget_mb == 512
+    assert s.max_vol_dim == 128
+    assert s.rt_pool_mb == 0
+    let dash = parse_settings("shadow_res=-\n")
+    assert dash.shadow_res == 1024
+    let zero_x = parse_settings("rt_pool_mb=0x10\n")
+    assert zero_x.rt_pool_mb == 0
+}
+
+test "defaults write only the base lines" {
+    let text = format_settings(AppSettings.new())
+    assert text == "mode=auto\nrenderer=vulkan\nromfs=\nexefs=\n"
+}
+
+test "game language, overlay, upscaler and frame generation round-trip" {
+    let s = AppSettings.new()
+    s.game_language = "pt-BR"
+    s.overlay = "full"
+    s.upscaler = "fsr31"
+    s.frame_generation = "on"
+    s.build_storage = "internal"
+    let text = format_settings(s)
+    assert text == "mode=auto\nrenderer=vulkan\nromfs=\nexefs=\ngame_language=pt-BR\noverlay=full\nupscaler=fsr31\nframe_generation=on\nbuild_storage=internal\n"
+    let back = parse_settings(text)
+    assert back == s
+    let junk = parse_settings("game_language=xx\noverlay=max\nupscaler=dlss\nframe_generation=maybe\n")
+    assert junk.game_language == "" && junk.overlay == "" && junk.upscaler == "" && junk.frame_generation == ""
+    let more = parse_settings("game_language=zh-Hans\noverlay=off\nupscaler=fsr1\nframe_generation=off\n")
+    assert more.game_language == "zh-Hans" && more.overlay == "off" && more.upscaler == "fsr1" && more.frame_generation == "off"
+}

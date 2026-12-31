@@ -2,10 +2,10 @@
 Windows SDK's WindowsApp.lib, the import library of the app container. What is missing is what the UWP host layer
 (host/uwp) must replace or look up at run time; the probe's imports section says which of those the console has anyway.
 
-    python -I xbox/tools/uwp_gap.py [--lib <WindowsApp.lib>] [--markdown] [--pe <some.dll> ...]
+    python -I xbox/tools/uwp_gap.py [--lib <WindowsApp.lib>] [--markdown] [--strict] [--pe <some.dll> ...]
 
 --pe: the imports of those files instead (a DLL meant for the app package: Mesa's vulkan_dzn.dll, say), read from
-their import tables.
+their import tables. --strict exits with status 1 when any import is not in WindowsApp.lib.
 """
 import argparse
 import glob
@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--lib", help="WindowsApp.lib (default: the newest Windows SDK's)")
     ap.add_argument("--markdown", action="store_true", help="the missing functions as a Markdown table, by DLL")
     ap.add_argument("--pe", nargs="+", help="check these files' imports instead of imports.inc")
+    ap.add_argument("--strict", action="store_true", help="exit 1 when any import is outside WindowsApp.lib")
     a = ap.parse_args()
     lib = a.lib or find_lib()
     if not lib or not os.path.exists(lib):
@@ -123,7 +124,7 @@ def main():
         for dll in sorted(by_dll):
             print(f"{dll} ({len(by_dll[dll])}): {' '.join(sorted(by_dll[dll]))}")
     print(f"{len(imp) - len(missing)} of {len(imp)} imports are in {os.path.basename(lib)}; {len(missing)} are not", file=sys.stderr)
-    return 0
+    return 1 if a.strict and missing else 0
 
 
 if __name__ == "__main__":

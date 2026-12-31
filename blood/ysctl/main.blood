@@ -1,0 +1,563 @@
+// ysctl: a small Blood CLI over yscore. It shows the redesigned tooling path: one binary for profile
+// inspection, build estimates, reading the logs of a run and watching a run against the Test 05 stop rules.
+namespace ysctl
+
+fn usage() -> str {
+    "ysctl - YeetShot Blood experiment\n\nusage:\n  ysctl profile [mode: auto|series_s|series_x] [console: unknown|series_s|series_x|series_x_devkit|xbox_one] [expected_limit_mb]\n  ysctl estimate [pc_minutes] [pc_bench_all_ms] [pc_threads] [console_bench_one_ms] [jobs]\n  ysctl scan <launcher.log>\n  ysctl build-scan <build.log>\n  ysctl watch [folder] [--launcher FILE] [--game FILE] [--build FILE] [--out DIR] [--once] [--poll-ms N]\n              [--build-timeout S] [--play-timeout S] [--load-timeout S] [--black-timeout S]\n    Tail launcher.log, longshot_log.txt and build.log and apply the Test 05 stop rules.\n    --once reads the logs from the start once and exits. Otherwise the watch starts at the file end.\n    Default timeouts in seconds: build 600, play 300, later play/load 180, black-screen prompt 600.\n    On a stop it prints the reason, last line and last frame, and saves copies of the logs and stop.txt.\n    It also copies the crash report when the crash line names one and the file is next to the watched logs.\n"
+}
+
+fn wall_ms() -> u64 needs { std.sys.Clock } {
+    let ms = std.time.wall_ns() / 1000000
+    ms.to_u64()
+}
+
+fn write_line(text: str) -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = "${text}\n"
+    std.sys.Stdio.write_out(out)?
+}
+
+fn copy_one(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.exists(from)?) {
+        return false
+    }
+    std.sys.Fs.copy_file(from, to)?
+    true
+}
+
+struct WatchPaths {
+    launcher: str,
+    game: str,
+    build: str,
+    folder: str,
+}
+
+fn file_name(path: str) -> str {
+    let cut: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == 92 || c == 47 {
+            cut = i + 1
+        }
+        i += 1
+    }
+    if cut >= path.len() {
+        ""
+    } else {
+        path[cut..path.len()].clone()
+    }
+}
+
+// The crash line names the report path in console form (E:\Longshot\... or Q:\...\LocalState\...).
+// If that path is not present on this PC, look for the same file name next to the watched logs.
+fn crash_report_candidate(report: str, folder: str) -> str needs { std.sys.Fs } {
+    if report.is_empty() {
+        return ""
+    }
+    if std.sys.Fs.exists(report) ?? false {
+        return report.clone()
+    }
+    let base = file_name(report)
+    if base.is_empty() {
+        return ""
+    }
+    let usb = std.path.join(std.path.join(folder, "crash_reports"), base)
+    if std.sys.Fs.exists(usb) ?? false {
+        return usb
+    }
+    let local = std.path.join(std.path.join(folder, "Longshot"), "crash_reports")
+    let local_file = std.path.join(local, base)
+    if std.sys.Fs.exists(local_file) ?? false {
+        return local_file
+    }
+    let state_root = std.path.join(std.path.join(folder, "LocalState"), "Longshot")
+    let state_dir = std.path.join(state_root, "crash_reports")
+    let state_file = std.path.join(state_dir, base)
+    if std.sys.Fs.exists(state_file) ?? false {
+        return state_file
+    }
+    let renamed = std.path.join(folder, "Longshot-${base}")
+    if std.sys.Fs.exists(renamed) ?? false {
+        return renamed
+    }
+    let portal = std.path.join(folder, "portal_${base}")
+    if std.sys.Fs.exists(portal) ?? false {
+        return portal
+    }
+    ""
+}
+
+fn save_stop(
+    out_dir: str,
+    stop: yscore.StopEvent,
+    state: yscore.WatchState,
+    now_ms: u64,
+    paths: WatchPaths,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(out_dir, "stop-${now_ms}")
+    std.sys.Fs.make_dir_all(dir)?
+    let report_path = stop.report.clone()
+    let report_name = file_name(report_path)
+    let report_file = crash_report_candidate(report_path, paths.folder)
+    let report_ok = !report_file.is_empty() && !report_name.is_empty()
+    let copied = ""
+    if copy_one(paths.launcher, std.path.join(dir, "launcher.log"))? {
+        copied.push("launcher.log ")
+    }
+    if copy_one(paths.game, std.path.join(dir, "longshot_log.txt"))? {
+        copied.push("longshot_log.txt ")
+    }
+    if copy_one(paths.build, std.path.join(dir, "build.log"))? {
+        copied.push("build.log ")
+    }
+    if report_ok {
+        std.sys.Fs.copy_file(report_file, std.path.join(dir, report_name))?
+        copied.push("${report_name} ")
+    }
+    let text = stop.text()
+    text.push("\n--- saved watch state ---\n")
+    text.push(state.summary())
+    text.push("launcher source: ${paths.launcher}\n")
+    text.push("game source: ${paths.game}\n")
+    text.push("build source: ${paths.build}\n")
+    if !report_path.is_empty() {
+        if report_ok {
+            text.push("crash report copy: ${report_name}\n")
+        } else {
+            text.push("crash report file: not found next to the watched logs\n")
+        }
+    }
+    if !state.last_launcher_line.is_empty() {
+        text.push("last launcher line: ${state.last_launcher_line}\n")
+    }
+    if !state.last_game_line.is_empty() {
+        text.push("last game line: ${state.last_game_line}\n")
+    }
+    if !state.last_build_line.is_empty() {
+        text.push("last build line: ${state.last_build_line}\n")
+    }
+    text.push("copied: ${copied}\n")
+    std.sys.write_text(std.path.join(dir, "stop.txt"), text)?
+    dir
+}
+
+fn finish_stop(
+    stop: yscore.StopEvent,
+    state: yscore.WatchState,
+    out_dir: str,
+    now_ms: u64,
+    paths: WatchPaths,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = save_stop(out_dir, stop, state, now_ms, paths)?
+    let out = stop.text()
+    out.push("saved copies: ${dir}\n")
+    std.sys.Stdio.write_out(out)?
+    1
+}
+
+// Read new complete lines from one file and feed them to the stop rules. The offset is the byte after
+// the last complete line, so a partial line is read again when its newline arrives.
+priv fn pump(
+    mut state: yscore.WatchState,
+    path: str,
+    kind: yscore.WatchKind,
+    offset: u64,
+    now_ms: u64,
+    limits: yscore.WatchLimits,
+    flush: bool,
+    stop_on_alert: bool,
+) -> (u64, yscore.WatchUpdate) needs { std.sys.Fs } {
+    let empty = yscore.WatchUpdate { notice: "", stop: .None }
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return (0, empty)
+    }
+    let bytes = std.sys.Fs.read(path) ?? Vec.new<u8>()
+    let total = bytes.len()
+    if total == 0 {
+        return (offset, empty)
+    }
+    let start = if total < offset {
+        0
+    } else {
+        offset
+    }
+    if total == start {
+        return (start, empty)
+    }
+    let data = bytes.view_of()
+    let i = start
+    let line_start = start
+    let notice = ""
+    while i < total {
+        if data[i] == 10 {
+            let line = std.text.from_utf8_lossy(data[line_start..i])
+            let u = state.feed(kind, line, now_ms, limits)
+            if !u.notice.is_empty() {
+                notice = u.notice.clone()
+            }
+            match u.stop {
+                .Some(stop) => {
+                    if stop_on_alert {
+                        return (line_start, yscore.WatchUpdate { notice: notice, stop: .Some(stop) })
+                    }
+                },
+                .None => {},
+            }
+            line_start = i + 1
+        }
+        i += 1
+    }
+    if flush && line_start < total {
+        let line = std.text.from_utf8_lossy(data[line_start..total])
+        let u = state.feed(kind, line, now_ms, limits)
+        if !u.notice.is_empty() {
+            notice = u.notice.clone()
+        }
+        match u.stop {
+            .Some(stop) => {
+                if stop_on_alert {
+                    return (total, yscore.WatchUpdate { notice: notice, stop: .Some(stop) })
+                }
+            },
+            .None => {},
+        }
+        line_start = total
+    }
+    (line_start, yscore.WatchUpdate { notice: notice, stop: .None })
+}
+
+fn watch_command(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let folder = "."
+    let launcher_arg = ""
+    let game_arg = ""
+    let build_arg = ""
+    let out_arg = ""
+    let once = false
+    let poll_ms: u64 = 2000
+    let build_secs: u64 = 600
+    let play_secs: u64 = 300
+    let load_secs: u64 = 180
+    let black_secs: u64 = 600
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args.get_cloned(i) ?? ""
+        if a == "--help" || a == "-h" {
+            std.sys.Stdio.write_out(usage())?
+            return 0
+        } else if a == "--launcher" || a == "--game" || a == "--build" || a == "--out" || a == "--poll-ms" || a == "--build-timeout" || a == "--play-timeout" || a == "--load-timeout" || a == "--black-timeout" {
+            if i + 1 >= args.len() {
+                let msg = "ysctl watch: ${a} needs a value\n"
+                std.sys.Stdio.write_out(msg)?
+                return 2
+            }
+            i += 1
+            let v = args.get_cloned(i) ?? ""
+            if a == "--launcher" {
+                launcher_arg = v
+            } else if a == "--game" {
+                game_arg = v
+            } else if a == "--build" {
+                build_arg = v
+            } else if a == "--out" {
+                out_arg = v
+            } else {
+                let n = std.num.parse_u64(v) ?? std.u64.MAX
+                if n == std.u64.MAX {
+                    let msg = "ysctl watch: ${a} needs a whole number, got '${v}'\n"
+                    std.sys.Stdio.write_out(msg)?
+                    return 2
+                }
+                if a == "--poll-ms" {
+                    if n == 0 {
+                        let msg = "ysctl watch: --poll-ms must be at least 1\n"
+                        std.sys.Stdio.write_out(msg)?
+                        return 2
+                    }
+                    poll_ms = n
+                } else if a == "--build-timeout" {
+                    build_secs = n
+                } else if a == "--play-timeout" {
+                    play_secs = n
+                } else if a == "--load-timeout" {
+                    load_secs = n
+                } else {
+                    black_secs = n
+                }
+            }
+        } else if a == "--once" {
+            once = true
+        } else if a.starts_with("-") {
+            let msg = "ysctl watch: unknown option '${a}'\n"
+            std.sys.Stdio.write_out(msg)?
+            return 2
+        } else {
+            folder = a
+        }
+        i += 1
+    }
+
+    let launcher = if launcher_arg.is_empty() {
+        std.path.join(folder, "launcher.log")
+    } else {
+        launcher_arg
+    }
+    let game = if game_arg.is_empty() {
+        std.path.join(folder, "longshot_log.txt")
+    } else {
+        game_arg
+    }
+    let build = if !build_arg.is_empty() {
+        build_arg
+    } else {
+        let primary = std.path.join(folder, "build.log")
+        if std.sys.Fs.exists(primary) ?? false {
+            primary
+        } else {
+            let work = std.path.join(folder, "work")
+            let nested = std.path.join(work, "build.log")
+            if std.sys.Fs.exists(nested) ?? false {
+                nested
+            } else {
+                std.path.join(folder, "work-build.log")
+            }
+        }
+    }
+    let out_dir = if out_arg.is_empty() {
+        std.path.join(folder, "watch-stops")
+    } else {
+        out_arg
+    }
+    let limits = yscore.WatchLimits {
+        build_ms: build_secs * 1000,
+        play_ms: play_secs * 1000,
+        load_ms: load_secs * 1000,
+        black_ms: black_secs * 1000,
+    }
+    let state = yscore.WatchState.new()
+    let now = wall_ms()
+    let paths = WatchPaths {
+        launcher: launcher.clone(),
+        game: game.clone(),
+        build: build.clone(),
+        folder: folder.clone(),
+    }
+
+    if once {
+        let header = "watch: replay\n  launcher: ${launcher}\n  game: ${game}\n  build: ${build}\n"
+        std.sys.Stdio.write_out(header)?
+        let (_, r1) = pump(mut state, launcher, .Launcher, 0, now, limits, true, true)
+        match r1.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        let (_, r2) = pump(mut state, game, .Game, 0, now, limits, true, true)
+        match r2.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        let (_, r3) = pump(mut state, build, .Build, 0, now, limits, true, true)
+        match r3.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        if state.launcher_lines == 0 && state.game_lines == 0 && state.build_lines == 0 {
+            write_line("watch: no log lines read; check the folder and file paths.")?
+            return 2
+        }
+        let out = "watch: no stop\n"
+        out.push(state.summary())
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+
+    // Live start: read old lines for the current phase and last frame, but ignore old stop lines.
+    let (launcher_off0, _) = pump(mut state, launcher, .Launcher, 0, now, limits, false, false)
+    let (game_off0, _) = pump(mut state, game, .Game, 0, now, limits, false, false)
+    let (build_off0, _) = pump(mut state, build, .Build, 0, now, limits, false, false)
+    state.begin_live(now)
+    let launcher_off = launcher_off0
+    let game_off = game_off0
+    let build_off = build_off0
+    let header = "watch: tailing from the log end\n  launcher: ${launcher}\n  game: ${game}\n  build: ${build}\n  stop copies: ${out_dir}\n"
+    std.sys.Stdio.write_out(header)?
+    let start_summary = state.summary()
+    std.sys.Stdio.write_out(start_summary)?
+    if state.play_active {
+        write_line("Check the screen: a black screen with no sound for ~10 min is a stop.")?
+    }
+    let pause = std.time.millis(poll_ms.to_i64())
+    loop {
+        let tick_now = wall_ms()
+        let (l_off, r1) = pump(mut state, launcher, .Launcher, launcher_off, tick_now, limits, false, true)
+        launcher_off = l_off
+        if !r1.notice.is_empty() {
+            write_line(r1.notice)?
+        }
+        match r1.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, tick_now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        let (g_off, r2) = pump(mut state, game, .Game, game_off, tick_now, limits, false, true)
+        game_off = g_off
+        if !r2.notice.is_empty() {
+            write_line(r2.notice)?
+        }
+        match r2.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, tick_now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        let (b_off, r3) = pump(mut state, build, .Build, build_off, tick_now, limits, false, true)
+        build_off = b_off
+        if !r3.notice.is_empty() {
+            write_line(r3.notice)?
+        }
+        match r3.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, tick_now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        let tick = state.tick(tick_now, limits)
+        if !tick.notice.is_empty() {
+            write_line(tick.notice)?
+        }
+        match tick.stop {
+            .Some(stop) => {
+                let code = finish_stop(stop, state, out_dir, tick_now, paths)?
+                return code
+            },
+            .None => {},
+        }
+        std.time.sleep(pause)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out(usage())?
+        return 2
+    }
+    let cmd = args.get_cloned(0) ?? ""
+    if cmd == "profile" {
+        let mode = yscore.mode_from_name(args.get_cloned(1) ?? "auto")
+        let console = yscore.console_from_name(args.get_cloned(2) ?? "unknown")
+        let expected_mb = std.num.parse_u64(args.get_cloned(3) ?? "0") ?? 0
+        let expected_bytes = if expected_mb > std.u64.MAX / 1048576 {
+            std.u64.MAX
+        } else {
+            expected_mb * 1048576
+        }
+        let p = yscore.profile_for(mode, console)
+        let cap = yscore.renderer_memory_cap_mb(p, expected_bytes)
+        let vram = yscore.profile_env(p, "RX_VK_VRAM_MB")
+        let mirror = yscore.profile_env(p, "RX_VK_MIRROR_MB")
+        let workers = yscore.profile_env(p, "RX_VK_WORKERS")
+        let load_workers = yscore.profile_env(p, "RX_VK_LOAD_WORKERS")
+        let out = ""
+        out.push("mode=${yscore.mode_key(mode)} console=${yscore.model_name(console)}\n")
+        out.push("profile=${p.key} (${p.name}) memory_mb=${p.memory_mb} renderer_cap_mb=${cap} compile_jobs=${p.compile_jobs}\n")
+        out.push("summary: ${p.summary}\n")
+        out.push("env: RX_VK_VRAM_MB=${vram} RX_VK_MIRROR_MB=${mirror} RX_VK_WORKERS=${workers} RX_VK_LOAD_WORKERS=${load_workers}\n")
+        std.sys.Stdio.write_out(out)?
+        return 0
+    } else if cmd == "estimate" {
+        let pc_minutes = std.num.parse_f64(args.get_cloned(1) ?? "15") ?? 15.0
+        let pc_bench_all_ms = std.num.parse_f64(args.get_cloned(2) ?? "587") ?? 587.0
+        let pc_threads = std.num.parse_u64(args.get_cloned(3) ?? "24") ?? 24
+        let console_bench_one_ms = std.num.parse_f64(args.get_cloned(4) ?? "259") ?? 259.0
+        let base_jobs = std.num.parse_u64(args.get_cloned(5) ?? "1") ?? 1
+        let one = yscore.build_hours(pc_minutes, pc_bench_all_ms, pc_threads, console_bench_one_ms, base_jobs)
+        let two = yscore.build_hours(pc_minutes, pc_bench_all_ms, pc_threads, console_bench_one_ms, base_jobs * 2)
+        let out = ""
+        out.push("estimate: ${base_jobs} job(s) ${one} h; ${base_jobs * 2} job(s) ${two} h\n")
+        std.sys.Stdio.write_out(out)?
+        return 0
+    } else if cmd == "scan" {
+        if args.len() < 2 {
+            std.sys.Stdio.write_out("ysctl scan <launcher.log>\n")?
+            return 2
+        }
+        let path = args.get_cloned(1) ?? ""
+        let text = std.sys.Fs.read_text(path)?
+        let s = yscore.scan_launcher(text)
+        let out = ""
+        out.push("sections=${s.sections} status_lines=${s.status_lines} stalls=${s.stalls}\n")
+        out.push("builds: started=${s.builds_started} ended=${s.builds_ended} failed=${s.build_failures}\n")
+        out.push("plays=${s.plays} crashes=${s.crashes} suspends=${s.suspends}\n")
+        match s.last_stall_frame {
+            .Some(v) => out.push("last_stall_frame=${v}\n"),
+            .None => {},
+        }
+        match s.frames_shown {
+            .Some(v) => out.push("frames_shown=${v}\n"),
+            .None => {},
+        }
+        match s.frames_asked {
+            .Some(v) => out.push("frames_asked=${v}\n"),
+            .None => {},
+        }
+        match s.memory_in_use_mb {
+            .Some(v) => out.push("memory_in_use_mb=${v}\n"),
+            .None => {},
+        }
+        match s.memory_peak_mb {
+            .Some(v) => out.push("memory_peak_mb=${v}\n"),
+            .None => {},
+        }
+        match s.memory_limit_mb {
+            .Some(v) => out.push("memory_limit_mb=${v}\n"),
+            .None => {},
+        }
+        out.push("last_status: ${s.last_status}\n")
+        std.sys.Stdio.write_out(out)?
+        return 0
+    } else if cmd == "build-scan" {
+        if args.len() < 2 {
+            std.sys.Stdio.write_out("ysctl build-scan <build.log>\n")?
+            return 2
+        }
+        let path = args.get_cloned(1) ?? ""
+        let text = std.sys.Fs.read_text(path)?
+        let b = yscore.scan_build(text)
+        let out = ""
+        if b.done {
+            out.push("done=true\n")
+        } else {
+            out.push("done=false\n")
+        }
+        out.push("done_seconds=${b.done_seconds}\n")
+        out.push("units=${b.units} cached=${b.cached} failed=${b.failed} retried=${b.retried} warnings=${b.warnings} errors=${b.errors}\n")
+        match b.plan_changed {
+            .Some(v) => out.push("plan_changed=${v}\n"),
+            .None => {},
+        }
+        match b.plan_total {
+            .Some(v) => out.push("plan_total=${v}\n"),
+            .None => {},
+        }
+        std.sys.Stdio.write_out(out)?
+        return 0
+    } else if cmd == "watch" {
+        return watch_command(args)?
+    }
+    std.sys.Stdio.write_out(usage())?
+    2
+}

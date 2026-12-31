@@ -1,0 +1,418 @@
+// ysctl watch: the portable stop rules for a console test run. It reads the lines of launcher.log,
+// longshot_log.txt and build.log (the CLI tails those files) and reports a stop when the Test 05 rules say so.
+// Time values are milliseconds from a monotonic clock; tests pass synthetic times.
+namespace yscore
+
+@derive(Copy, Eq, Show)
+pub enum WatchKind { Launcher, Game, Build }
+
+@derive(Copy, Eq, Show)
+pub enum StopKind {
+    DeviceLost,
+    Dred,
+    Crash,
+    BuildStall,
+    PictureStall,
+    MissingLines,
+    TooManyStarts,
+}
+
+@derive(Copy, Eq, Show)
+pub struct WatchLimits {
+    pub build_ms: u64,
+    pub play_ms: u64,
+    pub load_ms: u64,
+    pub black_ms: u64,
+}
+
+pub fn WatchLimits.default() -> WatchLimits {
+    WatchLimits {
+        build_ms: 600000,
+        play_ms: 300000,
+        load_ms: 180000,
+        black_ms: 600000,
+    }
+}
+
+pub struct StopEvent {
+    pub kind: StopKind,
+    pub reason: str,
+    pub line: str,
+    pub file: str,
+    pub frame: Option<u64>,
+    pub last_status: str,
+    pub report: str,
+}
+
+pub struct WatchUpdate {
+    pub notice: str,
+    pub stop: Option<StopEvent>,
+}
+
+pub struct WatchState {
+    pub build_active: bool,
+    pub play_active: bool,
+    pub play_count: u64,
+    pub last_frame: Option<u64>,
+    pub last_frame_ms: u64,
+    pub last_line: str,
+    pub last_line_file: str,
+    pub last_launcher_line: str,
+    pub last_game_line: str,
+    pub last_build_line: str,
+    pub last_status: str,
+    pub last_line_ms: u64,
+    pub last_build_ms: u64,
+    pub play_started_ms: u64,
+    pub launcher_lines: u64,
+    pub game_lines: u64,
+    pub build_lines: u64,
+    pub black_prompted: bool,
+}
+
+pub fn WatchState.new() -> WatchState {
+    WatchState {
+        build_active: false,
+        play_active: false,
+        play_count: 0,
+        last_frame: .None,
+        last_frame_ms: 0,
+        last_line: "",
+        last_line_file: "",
+        last_launcher_line: "",
+        last_game_line: "",
+        last_build_line: "",
+        last_status: "",
+        last_line_ms: 0,
+        last_build_ms: 0,
+        play_started_ms: 0,
+        launcher_lines: 0,
+        game_lines: 0,
+        build_lines: 0,
+        black_prompted: false,
+    }
+}
+
+// A live watcher can start in the middle of a log. Keep the phase and the last frame found in the
+// old lines, but count only the Plays that happen while it watches and give every timer a full limit.
+pub fn WatchState.begin_live(mut s: WatchState, now_ms: u64) {
+    s.play_count = if s.play_active {
+        1
+    } else {
+        0
+    }
+    s.launcher_lines = 0
+    s.game_lines = 0
+    s.build_lines = 0
+    s.last_line_ms = now_ms
+    s.last_build_ms = now_ms
+    s.last_frame_ms = now_ms
+    s.play_started_ms = now_ms
+    s.black_prompted = false
+}
+
+pub fn watch_kind_name(kind: WatchKind) -> str {
+    match kind {
+        .Launcher => "launcher.log",
+        .Game => "longshot_log.txt",
+        .Build => "build.log",
+    }
+}
+
+fn frame_text(frame: Option<u64>) -> str {
+    match frame {
+        .Some(v) => "${v}",
+        .None => "none",
+    }
+}
+
+fn since(now_ms: u64, then_ms: u64) -> u64 {
+    if now_ms > then_ms {
+        now_ms - then_ms
+    } else {
+        0
+    }
+}
+
+fn quiet() -> WatchUpdate {
+    WatchUpdate { notice: "", stop: .None }
+}
+
+fn text_after(line: str, marker: str) -> str {
+    if marker.is_empty() || !line.contains(marker) {
+        return ""
+    }
+    let at = line.find(marker) ?? std.u64.MAX
+    if at == std.u64.MAX {
+        return ""
+    }
+    let start = at + marker.len()
+    if start >= line.len() {
+        return ""
+    }
+    line[start..line.len()].trim()
+}
+
+fn stop_update(s: WatchState, kind: StopKind, reason: str, line: str, file: str) -> WatchUpdate {
+    WatchUpdate {
+        notice: "",
+        stop: .Some(StopEvent {
+            kind: kind,
+            reason: reason.clone(),
+            line: line.clone(),
+            file: file.clone(),
+            frame: s.last_frame,
+            last_status: s.last_status.clone(),
+            report: "",
+        }),
+    }
+}
+
+pub fn WatchState.feed(
+    mut s: WatchState,
+    kind: WatchKind,
+    raw: str,
+    now_ms: u64,
+    limits: WatchLimits,
+) -> WatchUpdate {
+    let line = raw.trim()
+    if line.is_empty() {
+        return quiet()
+    }
+    s.last_line = line.clone()
+    s.last_line_file = watch_kind_name(kind)
+    match kind {
+        .Launcher => {
+            s.launcher_lines += 1
+            s.last_launcher_line = line.clone()
+        },
+        .Game => {
+            s.game_lines += 1
+            s.last_game_line = line.clone()
+        },
+        .Build => {
+            s.build_lines += 1
+            s.last_build_line = line.clone()
+        },
+    }
+    s.last_line_ms = now_ms
+    if line.contains("status:") {
+        s.last_status = line.clone()
+    }
+    match frames_in(line) {
+        .Some(f) => {
+            let moved = match s.last_frame {
+                .Some(old) => old != f,
+                .None => true,
+            }
+            s.last_frame = .Some(f)
+            if moved {
+                s.last_frame_ms = now_ms
+            }
+        },
+        .None => {},
+    }
+
+    // The stop phrases are the ones in the real launcher and game logs. Normal startup lines such as
+    // `d3d12: DRED: page faults on` must not trigger the DRED stop, and build.log text is not a game log.
+    if kind != .Build {
+        if line.contains("device lost") {
+            return stop_update(s, .DeviceLost, "device lost: the graphics device stopped", line, s.last_line_file)
+        }
+        if line.contains("DRED says") {
+            return stop_update(s, .Dred, "DRED says the device hung", line, s.last_line_file)
+        }
+        if line.contains("The game crashed (") {
+            let report = text_after(line, "The report: ")
+            return WatchUpdate {
+                notice: "",
+                stop: .Some(StopEvent {
+                    kind: .Crash,
+                    reason: "the game crashed: a crash, or the console ended it",
+                    line: line.clone(),
+                    file: s.last_line_file.clone(),
+                    frame: s.last_frame,
+                    last_status: s.last_status.clone(),
+                    report: report,
+                }),
+            }
+        }
+        if line.contains("stopped without being closed") {
+            return stop_update(s, .Crash, "a game stopped without being closed: a crash, or the console ended it", line, s.last_line_file)
+        }
+    }
+
+    if kind == .Build {
+        if s.build_active {
+            s.last_build_ms = now_ms
+        }
+        return quiet()
+    }
+    if kind != .Launcher {
+        return quiet()
+    }
+
+    if line.contains("Build: ROMFS") {
+        s.build_active = true
+        s.last_build_ms = now_ms
+        s.last_build_line = ""
+        let secs = limits.build_ms / 1000
+        return WatchUpdate {
+            notice: "Build started: stop if build.log has no new line for ${secs} s.",
+            stop: .None,
+        }
+    }
+    if line.contains("Build: ended with") {
+        let was_active = s.build_active
+        s.build_active = false
+        s.last_build_ms = now_ms
+        if was_active {
+            return WatchUpdate { notice: "Build ended.", stop: .None }
+        }
+        return quiet()
+    }
+    if line.contains("Precompile starts.") {
+        s.build_active = false
+        return quiet()
+    }
+    if line.contains("Play: this game") {
+        s.build_active = false
+        s.play_count += 1
+        if s.play_count > 4 {
+            return stop_update(s, .TooManyStarts, "more than 4 starts: the Test 05 rules allow at most 4", line, s.last_line_file)
+        }
+        s.play_active = true
+        s.play_started_ms = now_ms
+        s.last_frame_ms = now_ms
+        s.last_line_ms = now_ms
+        s.last_frame = .None
+        s.black_prompted = false
+        let limit_ms = if s.play_count <= 1 {
+            limits.play_ms
+        } else {
+            limits.load_ms
+        }
+        let secs = limit_ms / 1000
+        let where = if s.play_count <= 1 {
+            "Play"
+        } else {
+            "Load/later Play"
+        }
+        let black_secs = limits.black_ms / 1000
+        let notice = if s.play_count == 4 {
+            "Play 4 of 4 started: stop after this start. Alert if the picture does not move for ${secs} s after ${where}. Check for a black screen with no sound (~${black_secs} s)."
+        } else {
+            "Play ${s.play_count} started: alert if the picture does not move for ${secs} s after ${where}. Check for a black screen with no sound (~${black_secs} s)."
+        }
+        return WatchUpdate { notice: notice, stop: .None }
+    }
+    if line.contains("The console suspends the app.") {
+        if s.play_active {
+            s.play_active = false
+            return WatchUpdate { notice: "The console suspends the app: play watch paused.", stop: .None }
+        }
+        return quiet()
+    }
+    quiet()
+}
+
+pub fn WatchState.tick(mut s: WatchState, now_ms: u64, limits: WatchLimits) -> WatchUpdate {
+    if s.build_active && since(now_ms, s.last_build_ms) >= limits.build_ms {
+        let secs = limits.build_ms / 1000
+        let line = if s.last_build_line.is_empty() {
+            s.last_line.clone()
+        } else {
+            s.last_build_line.clone()
+        }
+        let file = if s.last_build_line.is_empty() {
+            s.last_line_file.clone()
+        } else {
+            "build.log"
+        }
+        return stop_update(s, .BuildStall, "build stalled: no new line in build.log for ${secs} s", line, file)
+    }
+    if s.play_active {
+        let limit_ms = if s.play_count <= 1 {
+            limits.play_ms
+        } else {
+            limits.load_ms
+        }
+        let secs = limit_ms / 1000
+        let where = if s.play_count <= 1 {
+            "after Play"
+        } else {
+            "after Load or a later Play"
+        }
+        match s.last_frame {
+            .Some(_) => {
+                if since(now_ms, s.last_frame_ms) >= limit_ms {
+                    return stop_update(
+                        s,
+                        .PictureStall,
+                        "picture did not move for ${secs} s ${where}",
+                        s.last_line,
+                        s.last_line_file,
+                    )
+                }
+            },
+            .None => {},
+        }
+        if since(now_ms, s.last_line_ms) >= limit_ms {
+            return stop_update(
+                s,
+                .MissingLines,
+                "no new line for ${secs} s ${where}",
+                s.last_line,
+                s.last_line_file,
+            )
+        }
+        if s.last_frame is .None && !s.black_prompted && since(now_ms, s.play_started_ms) >= limits.black_ms {
+            s.black_prompted = true
+            let bsecs = limits.black_ms / 1000
+            return WatchUpdate {
+                notice: "Black-screen check: no frames yet for ${bsecs} s. If the screen is black and there is no sound, stop.",
+                stop: .None,
+            }
+        }
+    }
+    quiet()
+}
+
+pub fn StopEvent.text(e: StopEvent) -> str {
+    let out = "STOP: ${e.reason}\n"
+    out.push("last frame: ${frame_text(e.frame)}\n")
+    out.push("last line [${e.file}]: ${e.line}\n")
+    if !e.last_status.is_empty() {
+        out.push("last status: ${e.last_status}\n")
+    }
+    if !e.report.is_empty() {
+        out.push("crash report: ${e.report}\n")
+    }
+    match e.kind {
+        .DeviceLost => out.push("Do not press more keys. Close and restart the app; check for a black screen or a crash pop-up.\n"),
+        .Dred => out.push("Do not press more keys. Close and restart the app; check for a black screen or a crash pop-up.\n"),
+        .Crash => out.push("Check the screen for a crash pop-up and Device Portal > Crash data > Saved crash dumps. Never post a dump: it holds game memory.\n"),
+        .PictureStall => out.push("Check the screen: a black screen with no sound for ~10 min is a stop.\n"),
+        .MissingLines => out.push("Check the screen: a black screen with no sound for ~10 min is a stop.\n"),
+        .BuildStall => out.push("Stop the build. Do not restart the console while it builds.\n"),
+        .TooManyStarts => out.push("The Test 05 rules allow at most 4 starts.\n"),
+    }
+    out
+}
+
+pub fn WatchState.summary(s: WatchState) -> str {
+    let phase = if s.play_active {
+        "play"
+    } else if s.build_active {
+        "build"
+    } else {
+        "idle"
+    }
+    let out = "phase=${phase} plays=${s.play_count} launcher_lines=${s.launcher_lines} game_lines=${s.game_lines} build_lines=${s.build_lines}\n"
+    out.push("last frame: ${frame_text(s.last_frame)}\n")
+    out.push("last line [${s.last_line_file}]: ${s.last_line}\n")
+    if !s.last_status.is_empty() {
+        out.push("last status: ${s.last_status}\n")
+    }
+    out
+}

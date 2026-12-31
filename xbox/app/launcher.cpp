@@ -46,6 +46,7 @@
 #include "../../gpu/d3d12/d3d_ends.h"
 #include "../loader/pe_loader.h"
 #include "../probe/bench.h"
+#include "blood_shadow.h"
 #include "build_progress.h"
 #include "optimise_progress.h"
 #include "prepare_progress.h"
@@ -219,6 +220,16 @@ lx::LastWork g_last_work;
 lx::LastMinute g_last_minute;
 std::atomic<uint64_t> g_window_round{0};   // (when the window's thread last went round)
 
+// (the Blood core in shadow: once per app start, the profile, cap and settings ys_core.dll calls are compared with the
+// C++ functions they mirror and only differences are logged. The C++ path stays in use until a console run shows no
+// differences.)
+void run_blood_shadow_selftest_once() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        lx::blood_shadow::selftest([](const std::string& s) { S.log(s); });
+    });
+}
+
 // (what the graphics processor did last: the renderer writes it as the game runs, and reads it at its next start)
 fs::path gpu_diary() { return lx::shader_cache_folder(local_folder) / "d3d12_gpu_last.txt"; }
 
@@ -339,7 +350,9 @@ void save_settings() {
 }
 
 // (Auto picks by console, but if Dev Mode caps app memory at <= 5.5 GB — e.g. Series X reporting 5.0 GB in
-// standard Dev Mode — fall back to the safe <5 GB Series S profile with 1 build job)
+// standard Dev Mode — fall back to the safe <5 GB Series S profile with 1 build job. This memory-cap fallback is the
+// launcher shell's rule: yscore_abi takes only mode and console, so it stays here, and the Blood shadow check compares
+// the profile this function chose.)
 const lx::Profile& active_profile(lx::Mode mode, lx::Model model, uint64_t memory_limit) {
     constexpr uint64_t kDevModeFiveGbCap = (5ull << 30) + (512ull << 20);
     if (mode == lx::Mode::automatic && memory_limit > 0 && memory_limit <= kDevModeFiveGbCap)
@@ -829,6 +842,7 @@ std::string needs_restart(const fs::path* module, const Settings* settings);   /
 void restart_for(const std::string& why, const char* then);
 
 void run_or_measure_build() {
+    run_blood_shadow_selftest_once();
     lx::Mode mode;
     lx::Model model;
     uint64_t memory_limit;
@@ -1391,6 +1405,8 @@ Settings renderer_settings(const GamePlace& at) {
                lx::modules::renderer_display_name(renderer) + ".");
     }
     const lx::Profile& profile = active_profile(mode, model, memory_limit);
+    // (shadow: compare the active profile's cap and game settings with the Blood core; the C++ values stay in use)
+    lx::blood_shadow::check_active(profile, expected_memory_limit, tuning.output_res, [](const std::string& s) { S.log(s); });
     for (const auto& [name, value] : profile.env)
         put(widen(name).c_str(), widen(value).c_str());
     try {
@@ -1608,6 +1624,7 @@ void prepare() {
 }
 
 void play() {
+    run_blood_shadow_selftest_once();
     GamePlace at;
     std::error_code ec;
     if (!game_place(Work::play, at)) return;
