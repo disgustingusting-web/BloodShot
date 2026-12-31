@@ -1,0 +1,161 @@
+// LastRun: the state and file of the game's last run (xbox/app/last_run.h). A game that the console ends for its
+// memory, or that crashes in a driver, writes nothing more: what is left is this small file with its last status line,
+// and the next start says so. File logic uses std.sys.Fs, so tests run it on MemFs and the launcher can call it through
+// the C ABI with the real filesystem.
+namespace yscore
+
+pub struct LastRun {
+    pub file: str
+    pub version: str
+    pub status: str
+    pub free_mb: u64
+    pub running: bool
+}
+
+pub fn LastRun.new(file: str) -> LastRun {
+    LastRun { file: file.clone(), version: "", status: "", free_mb: 0, running: false }
+}
+
+pub fn LastRun.place(mut r: LastRun, file: str) {
+    r.file = file.clone()
+}
+
+pub fn LastRun.started(mut r: LastRun, version: str) needs { std.sys.Fs } {
+    r.started_with_free(version, 0)
+}
+
+// The C++ started(version, free_mb): free_mb is what is free in the app's own storage (ABI 2 passes 0).
+pub fn LastRun.started_with_free(mut r: LastRun, version: str, free_mb: u64) needs { std.sys.Fs } {
+    r.running = true
+    r.version = version.clone()
+    r.status = "none yet"
+    r.free_mb = free_mb
+    r.write_file("running")
+}
+
+// It crashed, and the app goes on for a moment: the console freezes it as it starts it again. false: already ending.
+pub fn LastRun.crashed(mut r: LastRun) -> bool needs { std.sys.Fs } {
+    if !r.running {
+        return false
+    }
+    r.write_file("crashed")
+    r.running = false
+    true
+}
+
+// A status line of the game's (host/uwp/uwp_status.h).
+pub fn LastRun.status(mut r: LastRun, line: str) needs { std.sys.Fs } {
+    if !r.running {
+        return
+    }
+    r.status = line.clone()
+    r.write_file("running")
+}
+
+// The console freezes the app before it closes it, for the player too: an end from there on is a usual one.
+pub fn LastRun.suspended(mut r: LastRun, on: bool) needs { std.sys.Fs } {
+    if r.running {
+        let state = if on {
+            "suspended"
+        } else {
+            "running"
+        }
+        r.write_file(state)
+    }
+}
+
+pub fn LastRun.ended(mut r: LastRun) needs { std.sys.Fs } {
+    r.running = false
+    if r.file.is_empty() {
+        return
+    }
+    std.sys.Fs.remove(r.file) ?? ()
+}
+
+// What to say of the run before, once: nothing after one that ended as it should. The C++ class has a mutex; this
+// portable state has no lock, so callers serialize calls on one LastRun (the C ABI returns 0 on overlapping calls).
+pub fn LastRun.before(mut r: LastRun) -> str needs { std.sys.Fs } {
+    r.take_before(std.u64.MAX) ?? ""
+}
+
+// The notice for an output buffer with room for `capacity` UTF-8 bytes: removes the file only when the notice fits,
+// so a too-small buffer does not lose the one notice. None when it does not fit (the file stays).
+pub fn LastRun.before_fitting(mut r: LastRun, capacity: u64) -> Option<str> needs { std.sys.Fs } {
+    r.take_before(capacity)
+}
+
+fn LastRun.take_before(mut r: LastRun, capacity: u64) -> Option<str> needs { std.sys.Fs } {
+    if r.running || r.file.is_empty() {
+        return .Some("")
+    }
+    let text = std.sys.Fs.read_text(r.file) ?? ""
+    let (state, version, status) = first_three_lines(text)
+    let message = last_run_message(state, version, status)
+    if message.len() > capacity {
+        return .None
+    }
+    std.sys.Fs.remove(r.file) ?? ()
+    .Some(message)
+}
+
+// The text a state line, the app version, the game's status line and the free storage write to the file.
+fn last_run_file_text(state: str, version: str, status: str, free_mb: u64) -> str {
+    let out = state.clone()
+    out.push("\n")
+    out.push(version)
+    out.push("\n")
+    out.push(status)
+    out.push("\n")
+    out.push("${free_mb}\n")
+    out
+}
+
+// The first three lines as the C++ std::getline reads them: a missing line is empty, anything after the third ignored.
+fn first_three_lines(text: str) -> (str, str, str) {
+    let state = ""
+    let version = ""
+    let status = ""
+    let start: u64 = 0
+    let line_no: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == 10 {
+            if line_no == 0 {
+                state = text[start..i].clone()
+            } else if line_no == 1 {
+                version = text[start..i].clone()
+            } else if line_no == 2 {
+                status = text[start..i].clone()
+            }
+            line_no += 1
+            if line_no == 3 || i == text.len() {
+                break
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    (state, version, status)
+}
+
+fn LastRun.write_file(r: LastRun, state: str) needs { std.sys.Fs } {
+    if r.file.is_empty() {
+        return
+    }
+    let text = last_run_file_text(state, r.version, r.status, r.free_mb)
+    std.sys.write_text(r.file, text) ?? ()
+}
+
+// The text the next start says of a game that stopped without being closed (xbox/app/last_run.h before()). A state of
+// "crashed" is a crash too; "suspended" is the console's pause (the C++ Before.paused, not a crash notice).
+pub fn last_run_message(state: str, version: str, status: str) -> str {
+    if state != "running" && state != "crashed" {
+        return ""
+    }
+    let out = "The last game (app "
+    out.push(version)
+    out.push(") stopped without being closed: a crash, or the console ended it. Its last status: ")
+    out.push(status)
+    out.push(". Send longshot_log.txt (longshot_log_previous.txt once you have pressed Play again) with this file.")
+    out
+}

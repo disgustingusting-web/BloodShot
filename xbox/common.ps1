@@ -47,3 +47,39 @@ function New-SignedPackage([string]$Folder, [string]$Msix) {
     & (Join-Path $bin 'signtool.exe') sign /q /fd SHA256 /sha1 $cert.Thumbprint /s My $Msix
     if ($LASTEXITCODE) { throw "signtool failed ($LASTEXITCODE)" }
 }
+
+# (the Blood compiler for blood/: the pinned 0.0.28 is in %LOCALAPPDATA%\Programs\Blood\bin; -Blood, BLOOD_BIN_DIR or PATH wins)
+function Get-BloodExe([string]$Blood = '') {
+    $candidates = @()
+    if ($Blood) { $candidates += $Blood }
+    if ($env:BLOOD_BIN_DIR) { $candidates += (Join-Path $env:BLOOD_BIN_DIR 'blood.exe') }
+    $onPath = Get-Command blood.exe -ErrorAction SilentlyContinue
+    if ($onPath) { $candidates += $onPath.Source }
+    $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin\blood.exe')
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path $candidate)) { return (Resolve-Path $candidate).Path }
+    }
+    throw 'Blood 0.0.28 was not found (install it, pass -Blood <blood.exe>, or set BLOOD_BIN_DIR to its bin folder)'
+}
+
+# (the Blood core's outputs: blood\build\ys_core.dll for the launcher's C ABI, its header and import library, and ysctl.exe)
+function Build-BloodCore([string]$BloodExe, [string]$BloodDir = '') {
+    if (-not $BloodDir) { $BloodDir = Join-Path $RepoRoot 'blood' }
+    $out = Join-Path $BloodDir 'build'
+    New-Item -ItemType Directory -Force $out | Out-Null
+    Push-Location $BloodDir
+    try {
+        # (Out-Host: the compiler's own output is for the build log, not the function's return value, which is $out)
+        & $BloodExe build ysctl.main -o 'build\ysctl.exe' | Out-Host
+        if ($LASTEXITCODE) { throw "Blood could not build ysctl.exe ($LASTEXITCODE)" }
+        & $BloodExe build yscore_abi --emit cdylib --emit-header 'build\ys_core.h' -o 'build\ys_core.dll' | Out-Host
+        if ($LASTEXITCODE) { throw "Blood could not build ys_core.dll ($LASTEXITCODE)" }
+    } finally {
+        Pop-Location
+    }
+    foreach ($file in 'ys_core.dll', 'ys_core.h', 'ys_core.lib', 'ysctl.exe') {
+        if (-not (Test-Path (Join-Path $out $file))) { throw "the Blood build did not make blood\build\$file" }
+    }
+    $out
+}
+

@@ -19,9 +19,11 @@ on:
 
 permissions: {}
 
+# (the site is Yeetbot159/yeetshot-site's: only upstream tells it to update. In a fork the job is skipped, so the
+# fork never asks the upstream website to publish and needs no SITE_UPDATE_KEY)
 jobs:
   tell:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    if: github.repository == 'Yeetbot159/Yeetshot' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

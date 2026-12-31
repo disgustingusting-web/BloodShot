@@ -1,0 +1,346 @@
+// launcher.ini settings: the Blood translation of xbox/app/settings.h and xbox/app/settings.cpp.
+namespace yscore
+
+@derive(Eq)
+pub struct AppSettings {
+    pub mode: Mode
+    pub renderer: Renderer
+    pub romfs: str
+    pub exefs: str
+    pub legacy_game: str
+    pub build_storage: str
+    pub game_language: str
+    pub overlay: str
+    pub upscaler: str
+    pub frame_generation: str
+    pub output_res: str
+    pub shadow_res: u64
+    pub rt_pool_mb: u64
+    pub vram_budget_mb: u64
+    pub tex_budget_mb: u64
+    pub max_rt_dim: u64
+    pub max_vol_dim: u64
+    pub max_vol_depth: u64
+    pub hard_limit_mb: u64
+    pub skip_title: bool
+    pub skip_movies: bool
+    pub reclaim_zero: bool
+    pub split_sparse: bool
+    pub vram_log: bool
+}
+
+pub fn AppSettings.new() -> AppSettings {
+    AppSettings {
+        mode: .Automatic,
+        renderer: .VulkanDozen,
+        romfs: "",
+        exefs: "",
+        legacy_game: "",
+        build_storage: "external",
+        game_language: "",
+        overlay: "",
+        upscaler: "",
+        frame_generation: "",
+        output_res: "1280x720",
+        shadow_res: 1024,
+        rt_pool_mb: 0,
+        vram_budget_mb: 0,
+        tex_budget_mb: 512,
+        max_rt_dim: 1024,
+        max_vol_dim: 128,
+        max_vol_depth: 0,
+        hard_limit_mb: 5024,
+        skip_title: false,
+        skip_movies: false,
+        reclaim_zero: true,
+        split_sparse: true,
+        vram_log: false,
+    }
+}
+
+// Reset only the tuning fields back to the verified <5 GB Series S profile (preserving mode, renderer and folders).
+pub fn reset_tuning_defaults(mut s: AppSettings) {
+    s.output_res = "1280x720"
+    s.shadow_res = 1024
+    s.rt_pool_mb = 0
+    s.vram_budget_mb = 0
+    s.tex_budget_mb = 512
+    s.max_rt_dim = 1024
+    s.max_vol_dim = 128
+    s.max_vol_depth = 0
+    s.hard_limit_mb = 5024
+    s.skip_title = false
+    s.skip_movies = false
+    s.reclaim_zero = true
+    s.split_sparse = true
+    s.vram_log = false
+}
+
+// The legacy game= line's folder and its romfs/ or exefs/ child, joined as text like the C++.
+fn child(folder: str, name: str) -> str {
+    let out = folder.clone()
+    if !out.is_empty() {
+        let last = out.byte(out.len() - 1)
+        if last != 92 && last != 47 {
+            out.push("\\")
+        }
+    }
+    out.push(name)
+    out
+}
+
+// Same reading as the C++ strtol(text, &end, 10) + range check: leading whitespace, an optional sign, one or more
+// digits, then anything after the number is ignored. Negative values, overflow and out-of-range values fall back.
+fn parse_int_clamped(text: str, fallback: u64, lo: u64, hi: u64) -> u64 {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    let negative = false
+    if i < text.len() {
+        let c = text.byte(i)
+        if c == 43 {
+            i += 1
+        } else if c == 45 {
+            negative = true
+            i += 1
+        }
+    }
+    let start = i
+    let value: u64 = 0
+    let overflow = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c < 48 || c > 57 {
+            break
+        }
+        let d = (c - 48).to_u64()
+        if value > (std.u64.MAX - d) / 10 {
+            overflow = true
+        } else if !overflow {
+            value = value * 10 + d
+        }
+        i += 1
+    }
+    if i == start || overflow {
+        return fallback
+    }
+    if negative && value != 0 {
+        return fallback
+    }
+    if value < lo || value > hi {
+        fallback
+    } else {
+        value
+    }
+}
+
+fn parse_bool(text: str, fallback: bool) -> bool {
+    if text == "1" || text == "true" || text == "on" {
+        true
+    } else if text == "0" || text == "false" || text == "off" {
+        false
+    } else {
+        fallback
+    }
+}
+
+// What launcher.ini's lines say. A mode or renderer line it does not know is the default; a legacy game= line fills
+// the folders it named when they are not there themselves.
+pub fn parse_settings(ini: str) -> AppSettings {
+    let s = AppSettings.new()
+    for raw in ini.lines() {
+        let line = if raw.ends_with("\r") {
+            raw[0..raw.len() - 1]
+        } else {
+            raw
+        }
+        if line.starts_with("mode=") {
+            s.mode = mode_from_key(line[5..line.len()])
+        } else if line.starts_with("renderer=") {
+            s.renderer = renderer_from_settings_key(line[9..line.len()])
+        } else if line.starts_with("romfs=") {
+            s.romfs = line[6..line.len()].clone()
+        } else if line.starts_with("exefs=") {
+            s.exefs = line[6..line.len()].clone()
+        } else if line.starts_with("game=") {
+            s.legacy_game = line[5..line.len()].clone()
+        } else if line.starts_with("build_storage=") {
+            let v = line[14..line.len()]
+            if v == "internal" || v == "external" {
+                s.build_storage = v.clone()
+            }
+        } else if line.starts_with("game_language=") {
+            let v = line[14..line.len()]
+            if v == "" || v == "en-US" || v == "en-GB" || v == "fr" || v == "fr-CA" || v == "de" || v == "it" || v == "es" ||
+                v == "es-419" || v == "pt-BR" || v == "nl" || v == "pl" || v == "ru" || v == "ja" || v == "ko" ||
+                v == "zh-Hans" || v == "zh-Hant" {
+                s.game_language = v.clone()
+            }
+        } else if line.starts_with("overlay=") {
+            let v = line[8..line.len()]
+            if v == "off" || v == "fps" || v == "full" {
+                s.overlay = v.clone()
+            }
+        } else if line.starts_with("upscaler=") {
+            let v = line[9..line.len()]
+            if v == "fsr1" || v == "fsr31" {
+                s.upscaler = v.clone()
+            }
+        } else if line.starts_with("frame_generation=") {
+            let v = line[17..line.len()]
+            if v == "off" || v == "on" {
+                s.frame_generation = v.clone()
+            }
+        } else if line.starts_with("output_res=") {
+            let v = line[11..line.len()]
+            if v == "1280x720" || v == "1536x864" || v == "1920x1080" || v == "2048x1152" {
+                s.output_res = v.clone()
+            }
+        } else if line.starts_with("shadow_res=") {
+            s.shadow_res = parse_int_clamped(line[11..line.len()], s.shadow_res, 512, 2048)
+        } else if line.starts_with("rt_pool_mb=") {
+            s.rt_pool_mb = parse_int_clamped(line[11..line.len()], s.rt_pool_mb, 0, 2048)
+        } else if line.starts_with("vram_budget_mb=") {
+            s.vram_budget_mb = parse_int_clamped(line[15..line.len()], s.vram_budget_mb, 0, 2048)
+        } else if line.starts_with("tex_budget_mb=") {
+            s.tex_budget_mb = parse_int_clamped(line[14..line.len()], s.tex_budget_mb, 16, 1024)
+        } else if line.starts_with("max_rt_dim=") {
+            s.max_rt_dim = parse_int_clamped(line[11..line.len()], s.max_rt_dim, 1024, 4096)
+        } else if line.starts_with("max_vol_dim=") {
+            s.max_vol_dim = parse_int_clamped(line[12..line.len()], s.max_vol_dim, 64, 512)
+        } else if line.starts_with("max_vol_depth=") {
+            s.max_vol_depth = parse_int_clamped(line[14..line.len()], s.max_vol_depth, 0, 96)
+        } else if line.starts_with("hard_limit_mb=") {
+            s.hard_limit_mb = parse_int_clamped(line[14..line.len()], s.hard_limit_mb, 4000, 8192)
+        } else if line.starts_with("skip_title=") {
+            s.skip_title = parse_bool(line[11..line.len()], s.skip_title)
+        } else if line.starts_with("skip_movies=") {
+            s.skip_movies = parse_bool(line[12..line.len()], s.skip_movies)
+        } else if line.starts_with("reclaim_zero=") {
+            s.reclaim_zero = parse_bool(line[13..line.len()], s.reclaim_zero)
+        } else if line.starts_with("split_sparse=") {
+            s.split_sparse = parse_bool(line[13..line.len()], s.split_sparse)
+        } else if line.starts_with("vram_log=") {
+            s.vram_log = parse_bool(line[9..line.len()], s.vram_log)
+        }
+    }
+    if s.romfs.is_empty() && !s.legacy_game.is_empty() {
+        s.romfs = child(s.legacy_game, "romfs")
+    }
+    if s.exefs.is_empty() && !s.legacy_game.is_empty() {
+        s.exefs = child(s.legacy_game, "exefs")
+    }
+    s
+}
+
+// launcher.ini's text: mode=, renderer=, romfs= and exefs=, in that order, followed by any extended tuning lines that
+// differ from the defaults.
+pub fn format_settings(s: AppSettings) -> str {
+    let d = AppSettings.new()
+    let out = ""
+    out.push("mode=")
+    out.push(mode_key(s.mode))
+    out.push("\nrenderer=")
+    out.push(renderer_settings_key(s.renderer))
+    out.push("\nromfs=")
+    out.push(s.romfs)
+    out.push("\nexefs=")
+    out.push(s.exefs)
+    out.push("\n")
+    if s.output_res != d.output_res {
+        out.push("output_res=")
+        out.push(s.output_res)
+        out.push("\n")
+    }
+    if s.shadow_res != d.shadow_res {
+        out.push("shadow_res=${s.shadow_res}\n")
+    }
+    if s.rt_pool_mb != d.rt_pool_mb {
+        out.push("rt_pool_mb=${s.rt_pool_mb}\n")
+    }
+    if s.vram_budget_mb != d.vram_budget_mb {
+        out.push("vram_budget_mb=${s.vram_budget_mb}\n")
+    }
+    if s.tex_budget_mb != d.tex_budget_mb {
+        out.push("tex_budget_mb=${s.tex_budget_mb}\n")
+    }
+    if s.max_rt_dim != d.max_rt_dim {
+        out.push("max_rt_dim=${s.max_rt_dim}\n")
+    }
+    if s.max_vol_dim != d.max_vol_dim {
+        out.push("max_vol_dim=${s.max_vol_dim}\n")
+    }
+    if s.max_vol_depth != d.max_vol_depth {
+        out.push("max_vol_depth=${s.max_vol_depth}\n")
+    }
+    if s.hard_limit_mb != d.hard_limit_mb {
+        out.push("hard_limit_mb=${s.hard_limit_mb}\n")
+    }
+    if s.skip_title != d.skip_title {
+        if s.skip_title {
+            out.push("skip_title=1\n")
+        } else {
+            out.push("skip_title=0\n")
+        }
+    }
+    if s.skip_movies != d.skip_movies {
+        if s.skip_movies {
+            out.push("skip_movies=1\n")
+        } else {
+            out.push("skip_movies=0\n")
+        }
+    }
+    if s.reclaim_zero != d.reclaim_zero {
+        if s.reclaim_zero {
+            out.push("reclaim_zero=1\n")
+        } else {
+            out.push("reclaim_zero=0\n")
+        }
+    }
+    if s.split_sparse != d.split_sparse {
+        if s.split_sparse {
+            out.push("split_sparse=1\n")
+        } else {
+            out.push("split_sparse=0\n")
+        }
+    }
+    if s.vram_log != d.vram_log {
+        if s.vram_log {
+            out.push("vram_log=1\n")
+        } else {
+            out.push("vram_log=0\n")
+        }
+    }
+    if !s.game_language.is_empty() {
+        out.push("game_language=")
+        out.push(s.game_language)
+        out.push("\n")
+    }
+    if !s.overlay.is_empty() {
+        out.push("overlay=")
+        out.push(s.overlay)
+        out.push("\n")
+    }
+    if !s.upscaler.is_empty() {
+        out.push("upscaler=")
+        out.push(s.upscaler)
+        out.push("\n")
+    }
+    if !s.frame_generation.is_empty() {
+        out.push("frame_generation=")
+        out.push(s.frame_generation)
+        out.push("\n")
+    }
+    if s.build_storage != d.build_storage {
+        out.push("build_storage=")
+        out.push(s.build_storage)
+        out.push("\n")
+    }
+    out
+}

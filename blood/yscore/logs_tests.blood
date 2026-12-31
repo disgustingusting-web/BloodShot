@@ -1,0 +1,57 @@
+// Tests for logs.blood with synthetic lines in the shapes of real launcher.log and build.log records.
+namespace yscore
+
+test "launcher.log scanner counts runs, builds, stalls, crashes and memory" {
+    let log = "==== Longshot v4.1.2.147, Xbox Series S, 5120 MB for the app, D3D12, auto, 2026-12-28 03:38:14 ====\n03:38:33  Build: ROMFS E:\\Longshot\\game\\romfs, ExeFS E:\\Longshot\\game\\exefs, into E:\\Longshot\\game (144.7 GB free), tools S:\\x\\longshot-builder.exe\n05:56:19  Build: ended with 0 after 37 min, 144.4 GB free; the game there now: 2026-12-28 05:54, 784.6 MB.\n11:59:35  Build: ended with 1 after 11 min, 143.9 GB free; the game there now: 2026-12-28 05:54, 784.6 MB.\n05:59:59  Play: this game was built by v4.0.43.0 (its file: 2026-12-28 05:54, 784.6 MB); ROMFS E:\\Longshot\\game\\romfs\n06:04:39  status: 06:04:39, THE PICTURE STANDS STILL for 45 s, at frame 12571: the game asks for none, so the game stopped (or waits for the renderer)\n06:05:39  status: 06:05:39, THE PICTURE STANDS STILL for 45 s, at frame 12600: the game asks for none\n07:00:00  status: 13:12:35, 112:00 in: 234716 frames shown of 234716 asked for (27.2 a second), 193085673 draws, 4842 MB in use (most 5032) of 5120; controller there, 331 presses read, the last 1 s ago, 306 given to the game\n07:01:00  The console suspends the app.\n07:02:00  The last game (app v4.0.46.108) stopped without being closed: a crash, or the console ended it. Its last status: status: 07:12:53.\n==== Longshot v4.1.2.147, Xbox Series S, 5120 MB for the app, D3D12, auto, 2026-12-28 03:38:14 ====\n"
+    let s = scan_launcher(log)
+    assert s.sections == 2
+    assert s.status_lines == 3
+    assert s.stalls == 2
+    assert s.builds_started == 1
+    assert s.builds_ended == 2
+    assert s.build_failures == 1
+    assert s.plays == 1
+    assert s.crashes == 1
+    assert s.suspends == 1
+    assert s.last_stall_frame == .Some(12600)
+    assert s.frames_shown == .Some(234716)
+    assert s.frames_asked == .Some(234716)
+    assert s.memory_in_use_mb == .Some(4842)
+    assert s.memory_peak_mb == .Some(5032)
+    assert s.memory_limit_mb == .Some(5120)
+    assert s.last_status.contains("frames shown of 234716")
+}
+
+test "launcher.log scanner handles an empty log" {
+    let s = scan_launcher("")
+    assert s.sections == 0
+    assert s.status_lines == 0
+    assert s.stalls == 0
+    assert s.last_status == ""
+    assert s.frames_shown == .None
+    assert s.last_stall_frame == .None
+}
+
+test "build.log scanner counts units, results and the done record" {
+    let log = "{\"v\":1,\"type\":\"log\",\"text\":\"building\"}\n{\"v\":1,\"type\":\"compile_plan\",\"changed\":1,\"total\":3}\n{\"v\":1,\"type\":\"unit\",\"name\":\"a.ll\",\"seconds\":0.0,\"result\":\"cached\"}\n{\"v\":1,\"type\":\"unit\",\"name\":\"b.ll\",\"seconds\":4.0,\"result\":\"failed\"}\n{\"v\":1,\"type\":\"unit\",\"name\":\"b.ll\",\"seconds\":9.0,\"result\":\"retried\"}\n{\"v\":1,\"type\":\"warning\",\"text\":\"w\"}\n{\"v\":1,\"type\":\"build_progress\",\"fraction\":1.0,\"seconds\":0}\n{\"v\":1,\"type\":\"done\",\"folder\":\"E:\\\\Longshot\\\\game\",\"seconds\":487.782610506}\n"
+    let b = scan_build(log)
+    assert b.done
+    assert b.done_seconds > 487.78 && b.done_seconds < 487.79
+    assert b.units == 3
+    assert b.cached == 1
+    assert b.failed == 1
+    assert b.retried == 1
+    assert b.warnings == 1
+    assert b.errors == 0
+    assert b.plan_changed == .Some(1)
+    assert b.plan_total == .Some(3)
+}
+
+test "build.log scanner handles a log without a done record" {
+    let b = scan_build("not json\n")
+    assert !b.done
+    assert b.done_seconds == 0.0
+    assert b.units == 0
+    assert b.plan_changed == .None
+}
+

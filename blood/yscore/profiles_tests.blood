@@ -1,0 +1,106 @@
+// Parity checks for profiles.blood, following xbox/app/test/test_app.cpp (the portable launcher tests).
+namespace yscore
+
+test "console model ids and names" {
+    assert model_from_device_id(true, 0x1D27FABB) == .SeriesS
+    assert model_from_device_id(true, 0x2F7A3DFF) == .SeriesX
+    assert model_from_device_id(true, 0x12345678) == .Unknown
+    assert model_from_device_id(false, 0x2F7A3DFF) == .Unknown
+    assert model_from_device_id(true, 0xDE8A5661) == .SeriesXDevkit
+    assert model_from_device_id(true, 0x768BAE26) == .XboxOne
+    assert model_name(.SeriesXDevkit) == "Xbox Series X dev kit"
+    assert model_name(.XboxOne) == "Xbox One family"
+    assert model_name(.SeriesS) == "Xbox Series S"
+    assert model_name(.SeriesX) == "Xbox Series X"
+    assert model_name(.Unknown) == "unknown console"
+}
+
+test "mode selection and keys" {
+    assert profile_for(.Automatic, .SeriesX).key == "series_x"
+    assert profile_for(.Automatic, .SeriesXDevkit).key == "series_x"
+    assert profile_for(.Automatic, .SeriesS).key == "series_s"
+    assert profile_for(.Automatic, .Unknown).key == "series_s"
+    assert profile_for(.SeriesX, .SeriesS).key == "series_x"
+    assert profile_for(.SeriesS, .SeriesX).key == "series_s"
+    assert mode_from_key(mode_key(.SeriesX)) == .SeriesX
+    assert mode_from_key(mode_key(.SeriesS)) == .SeriesS
+    assert mode_from_key(mode_key(.Automatic)) == .Automatic
+    assert mode_from_key("junk") == .Automatic
+    assert mode_key(.Automatic) == "auto"
+    assert mode_key(.SeriesS) == "series_s"
+    assert mode_key(.SeriesX) == "series_x"
+    assert mode_from_index(mode_to_index(.SeriesX)) == .SeriesX
+    assert console_from_index(console_to_index(.XboxOne)) == .XboxOne
+    assert console_from_name("series_x_devkit") == .SeriesXDevkit
+    assert console_from_name("nope") == .Unknown
+}
+
+test "renderer settings keys, display names and env switch" {
+    assert renderer_settings_key(.D3d12) == "d3d12"
+    assert renderer_settings_key(.VulkanDozen) == "vulkan"
+    assert renderer_from_settings_key("d3d12") == .D3d12
+    assert renderer_from_settings_key("vulkan") == .VulkanDozen
+    assert renderer_from_settings_key("junk") == .VulkanDozen
+    assert renderer_env_value(.D3d12) == "1"
+    assert renderer_env_value(.VulkanDozen) == "0"
+    assert renderer_display_name(.D3d12) == "D3D12"
+    assert renderer_display_name(.VulkanDozen) == "Vulkan + Dozen"
+    assert renderer_from_index(renderer_to_index(.D3d12)) == .D3d12
+}
+
+test "Series S and Series X profiles" {
+    assert series_s().memory_mb < series_x().memory_mb
+    assert series_s().compile_jobs < series_x().compile_jobs
+    assert series_s().memory_mb == 5120
+    assert series_s().renderer_memory_mb == 2048
+    assert series_s().compile_jobs == 1
+    assert renderer_memory_cap_mb(series_s(), 5 * 1073741824) == 2048
+    assert profile_env(series_s(), "RX_VK_VRAM_MB") == "768"
+    assert profile_env(series_s(), "RX_VK_MIRROR_MB") == "256"
+    assert profile_env(series_s(), "RX_VK_IMAGE_PREALLOC") == "0"
+    assert profile_env(series_s(), "RX_VK_WORKERS") == "1"
+    assert profile_env(series_s(), "RX_VK_LOAD_WORKERS") == "1"
+    assert profile_env(series_s(), "RX_VK_AUTO_PRESET") == "0"
+    assert profile_env(series_s(), "not_a_key") == ""
+    assert series_x().renderer_memory_mb == 4096
+    assert renderer_memory_cap_mb(series_x(), 5 * 1073741824) == 2560
+    assert renderer_memory_cap_mb(series_x(), 8 * 1073741824) == 4096
+    assert renderer_memory_cap_mb(series_x(), 1048576) == 1
+    assert renderer_memory_cap_mb(series_x(), 0) == 2048
+    assert profile_env(series_x(), "RX_VK_WORKERS") == "2"
+    assert profile_env(series_x(), "RX_VK_LOAD_WORKERS") == "2"
+    assert profile_env(series_x(), "RX_VK_MIRROR_MB") == "512"
+    assert profile_env(series_x(), "RX_VK_VRAM_MB") == "1536"
+    assert profile_env(series_x(), "RX_VK_AUTO_PRESET") == "0"
+}
+
+test "game settings text" {
+    assert game_settings(series_s(), "1920x1080") ==
+        "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1920x1080\n"
+    let expected_x = "quality_preset=2\nresolution=2\nupscaling=2\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=2\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\n"
+    assert game_settings(series_x(), "1280x720") == expected_x
+    let shared = "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\n"
+    assert game_settings_with(series_s(), "1280x720", "pt-BR", "full", "fsr31", "on") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\ngame_language=pt-BR\nfps_counter=1\nfps_counter_load=1\ndlss=3\nframe_generation=2\n"
+    assert game_settings_with(series_s(), "1280x720", "de", "off", "fsr1", "off") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\ngame_language=de\nfps_counter=0\nfps_counter_load=0\ndlss=0\nframe_generation=0\n"
+    assert game_settings_with(series_s(), "1280x720", "", "fps", "", "") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\nfps_counter=1\nfps_counter_load=0\n"
+    assert game_settings(series_s(), "1280x720") == shared
+}
+
+test "forget game settings leaves the player's lines" {
+    let toml = "[graphics]\nsharpness = 40\n\n[lines]\nlauncher_read = \"quality_preset=1;output_res=1280x720\"\nlauncher_reads = 2\nkey_b = 66\n"
+    assert forget_game_settings(toml) == "[graphics]\nsharpness = 40\n\n[lines]\nlauncher_reads = 2\nkey_b = 66\n"
+    assert forget_game_settings("") == ""
+    assert forget_game_settings("a = 1\n") == "a = 1\n"
+    assert forget_game_settings("  \tlauncher_read = x\nlauncher_reads = 2\nlauncher_read = y\n") == "launcher_reads = 2\n"
+}
+
+test "build estimate scales by threads and benchmark" {
+    let h = build_hours(15.0, 587.0, 24, 259.0, 1)
+    assert h > 2.5 && h < 2.9
+    assert build_hours(15.0, 587.0, 24, 259.0, 2) < h
+    assert build_hours(0.0, 587.0, 24, 259.0, 1) == 0.0
+    assert build_hours(15.0, 0.0, 24, 259.0, 1) == 0.0
+    assert build_hours(15.0, 587.0, 0, 259.0, 1) == 0.0
+    assert build_hours(15.0, 587.0, 24, 0.0, 1) == 0.0
+    assert build_hours(15.0, 587.0, 24, 259.0, 0) == 0.0
+}

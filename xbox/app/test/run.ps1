@@ -1,6 +1,8 @@
-# Build and run the launcher's portable parts' test on a PC (xbox/app/test/test_app.cpp).
+# Build and run the launcher's portable parts' test on a PC (xbox/app/test/test_app.cpp), then the Blood shadow parity
+# check (xbox/app/test/blood.ps1: the ys_core.dll C ABI next to the C++ functions it mirrors).
 #     powershell -ExecutionPolicy Bypass -File xbox\app\test\run.ps1                      (Visual Studio's cl)
-#     powershell -ExecutionPolicy Bypass -File xbox\app\test\run.ps1 -Mingw <llvm-mingw>  (clang++)
+#     powershell -ExecutionPolicy Bypass -File xbox\app\test\run.ps1 -Mingw <llvm-mingw>  (clang++ for test_app.exe;
+#                                                                                          blood.ps1 still needs cl and Blood)
 #
 # The test itself is the same either way: the parts of the app that need no console (game_files, profiles, settings,
 # modules' renderer choices). The app and its renderer are built with cl, but the CI's local test run uses whichever
@@ -36,4 +38,7 @@ if ($vs -and -not $Mingw) {
     }
 }
 & (Join-Path $out 'test_app.exe')
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# (the Blood core in shadow: no behavior switch until this and a console run show no differences, DESIGN.md section 5)
+& (Join-Path $here 'blood.ps1')
 exit $LASTEXITCODE

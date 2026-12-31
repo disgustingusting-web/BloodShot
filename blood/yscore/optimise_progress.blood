@@ -1,0 +1,220 @@
+// How far Optimise ROMFS is, over all its steps, and how long the game's start has taken: the bar and the words over
+// it. Blood translation of xbox/app/optimise_progress.h. OptimiseProgress is @repr(C) so the launcher keeps one in its
+// own state across C ABI calls.
+namespace yscore
+
+@derive(Copy, Eq, Show)
+pub enum Step { Copy, Downscale, Mips, Heaps, Models, Sizes }
+
+pub const kSteps: u32 = 6
+
+@repr(C)
+@derive(Copy)
+pub struct OptimiseProgress {
+    pub fraction: f64,   // of all the steps, 0 to 1; under 0: not started
+    pub step: u32,       // 0 copy, 1 downscale, 2 mips, 3 heaps, 4 models, 5 sizes
+    pub done: u64,
+    pub total: u64,
+}
+
+pub fn OptimiseProgress.new() -> OptimiseProgress {
+    OptimiseProgress { fraction: -1.0, step: 0, done: 0, total: 0 }
+}
+
+pub fn OptimiseProgress.reset(mut o: OptimiseProgress) {
+    o.fraction = -1.0
+    o.step = 0
+    o.done = 0
+    o.total = 0
+}
+
+fn step_index(s: Step) -> u32 {
+    match s {
+        .Copy => 0,
+        .Downscale => 1,
+        .Mips => 2,
+        .Heaps => 3,
+        .Models => 4,
+        .Sizes => 5,
+    }
+}
+
+fn step_end(step: u32) -> f64 {
+    if step == 0 {
+        0.20
+    } else if step == 1 {
+        0.30
+    } else if step == 2 {
+        0.65
+    } else if step == 3 {
+        0.66
+    } else if step == 4 {
+        0.98
+    } else {
+        1.0
+    }
+}
+
+pub fn OptimiseProgress.begin(mut o: OptimiseProgress, step: Step) {
+    o.begin_index(step_index(step))
+}
+
+pub fn OptimiseProgress.begin_index(mut o: OptimiseProgress, step: u32) {
+    if step >= kSteps {
+        return
+    }
+    o.step = step
+    o.done = 0
+    o.total = 0
+    o.reach(0.0)
+}
+
+// The copy's bytes.
+pub fn OptimiseProgress.bytes(mut o: OptimiseProgress, done: u64, total: u64) {
+    let clamped = if done < total {
+        done
+    } else {
+        total
+    }
+    o.done = clamped
+    o.total = total
+    if total != 0 {
+        o.reach(clamped.to_f64() / total.to_f64())
+    }
+}
+
+@derive(Copy)
+struct ScannedU64 {
+    value: u64,
+    at: u64,
+}
+
+// C sscanf's %llu: skip C whitespace, an optional sign, one or more digits; overflow saturates and a negative value
+// wraps like the unsigned conversion in strtoull.
+fn scan_u64(s: str, start: u64) -> Option<ScannedU64> {
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13 {
+            i += 1
+        } else {
+            break
+        }
+    }
+    let negative = false
+    if i < s.len() {
+        let c = s.byte(i)
+        if c == 43 {
+            i += 1
+        } else if c == 45 {
+            negative = true
+            i += 1
+        }
+    }
+    let digits_start = i
+    let value: u64 = 0
+    let overflow = false
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 48 || c > 57 {
+            break
+        }
+        let d = (c - 48).to_u64()
+        if value > (std.u64.MAX - d) / 10 {
+            overflow = true
+        } else if !overflow {
+            value = value * 10 + d
+        }
+        i += 1
+    }
+    if i == digits_start {
+        return .None
+    }
+    let result = if overflow {
+        std.u64.MAX
+    } else if negative && value != 0 {
+        std.u64.MAX - value + 1
+    } else {
+        value
+    }
+    .Some(ScannedU64 { value: result, at: i })
+}
+
+// A line of an optimiser's (scripts/romfs-optimise/console_progress.py): true for one that says how far it is, for
+// the bar and not for the messages. Same reading as sscanf(s, "progress: %llu/%llu").
+pub fn OptimiseProgress.line(mut o: OptimiseProgress, s: str) -> bool {
+    if !s.starts_with("progress:") {
+        return false
+    }
+    let first = match scan_u64(s, 9) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if first.at >= s.len() || s.byte(first.at) != 47 {
+        return false
+    }
+    let second = match scan_u64(s, first.at + 1) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    o.bytes(first.value, second.value)
+    true
+}
+
+// "31%  |  step 1 of 6  |  4.1 of 15.8 GB", "62%  |  step 3 of 6  |  1200 of 20227 files"; empty before it starts.
+pub fn OptimiseProgress.words(o: OptimiseProgress) -> str {
+    if o.fraction < 0.0 {
+        return ""
+    }
+    let pct = (o.fraction * 100.0).to_u64()
+    let out = "${pct}%  |  step ${o.step + 1} of ${kSteps}"
+    if o.total != 0 {
+        if o.step == 0 {
+            let gib = 1073741824.0
+            let done_gb = o.done.to_f64() / gib
+            let total_gb = o.total.to_f64() / gib
+            let done_text = std.text.fmt_f64_fixed_ties_even(done_gb, 1)
+            let total_text = std.text.fmt_f64_fixed_ties_even(total_gb, 1)
+            out.push("  |  ${done_text} of ${total_text} GB")
+        } else {
+            out.push("  |  ${o.done} of ${o.total} files")
+        }
+    }
+    out
+}
+
+// The game's start as the status line says it, until its first picture: "Starting the game  |  2 min 05 s". Nothing
+// knows how long a start takes, so no share of it.
+pub fn start_words(seconds: u64) -> str {
+    let out = "Starting the game  |  "
+    if seconds < 60 {
+        out.push("${seconds} s")
+    } else {
+        let minutes = seconds / 60
+        let secs = seconds % 60
+        out.push("${minutes} min ")
+        if secs < 10 {
+            out.push("0")
+        }
+        out.push("${secs} s")
+    }
+    out
+}
+
+// Whether a line of the game's says that no picture will come (host/uwp/display_uwp.c): the bar stops then.
+pub fn start_failed(line: str) -> bool {
+    line.contains("renderer did not start") || line.contains("device lost")
+}
+
+fn OptimiseProgress.reach(mut o: OptimiseProgress, part: f64) {
+    let end = step_end(o.step)
+    let from = if o.step == 0 {
+        0.0
+    } else {
+        step_end(o.step - 1)
+    }
+    let candidate = from + (end - from) * part
+    if candidate > o.fraction {
+        o.fraction = candidate
+    }
+}

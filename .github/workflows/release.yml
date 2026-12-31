@@ -23,9 +23,12 @@ concurrency:
   group: xbox-release-${{ github.ref }}${{ inputs.stable && '-stable' || '' }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.stable }}
 
+# (only upstream Yeetbot159/Yeetshot publishes releases. In a fork every job is skipped: a scheduled run there does
+# not fail for the missing signing key, and the workflow cannot publish a release or a nightly)
 jobs:
   # (the night's: only when there is something the last nightly has not, and no release of this version yet)
   look:
+    if: github.repository == 'Yeetbot159/Yeetshot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -67,7 +70,7 @@ jobs:
 
   # (a release made on the web page is public before its files are: it says so meanwhile (issue 20). The last step puts the notes there)
   waiting:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.repository == 'Yeetbot159/Yeetshot' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -87,7 +90,7 @@ jobs:
   # handed to the package below; nothing compiled is ever taken from a cache)
   parts:
     needs: look
-    if: needs.look.outputs.build == 'yes'
+    if: github.repository == 'Yeetbot159/Yeetshot' && needs.look.outputs.build == 'yes'
     strategy:
       fail-fast: true
       matrix:
@@ -100,7 +103,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
 
-      # (first, so a broken launcher fails before the minutes the builds take; it needs only Visual Studio's cl)
+      # (the Blood core compiler: the launcher's shadow check and build need it)
+      - uses: ./.github/actions/blood-setup
+        if: matrix.part == 'renderer'
+
+      # (first, so a broken launcher fails before the minutes the builds take; it needs only Visual Studio's cl and Blood,
+      #  which the step above sets up, and it runs the Blood shadow parity check too)
       - name: Test the launcher's portable parts
         if: matrix.part == 'renderer'
         shell: pwsh
@@ -232,6 +240,7 @@ jobs:
 
   package:
     needs: [look, parts]
+    if: github.repository == 'Yeetbot159/Yeetshot'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -265,6 +274,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - uses: ./.github/actions/xbox-setup
+
+      # (Blood 0.0.28, the pinned compiler for blood/: build.ps1 builds ys_core.dll and ys_core.lib with it)
+      - uses: ./.github/actions/blood-setup
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:

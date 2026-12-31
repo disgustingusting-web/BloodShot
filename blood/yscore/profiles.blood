@@ -1,0 +1,353 @@
+// yscore: portable logic of the YeetShot Xbox launcher, rewritten in Blood.
+// Blood translation of xbox/app/profiles.h and xbox/app/profiles.cpp: console models, the Series S/X
+// profiles, the renderer memory cap, the game settings text and the on-console build estimate.
+namespace yscore
+
+@derive(Copy, Eq, Show)
+pub enum Console { Unknown, SeriesS, SeriesX, SeriesXDevkit, XboxOne }
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Automatic, SeriesS, SeriesX }
+
+@derive(Copy, Eq, Show)
+pub enum Renderer { D3d12, VulkanDozen }
+
+pub struct Profile {
+    pub key: str
+    pub name: str
+    pub summary: str
+    pub memory_mb: u64
+    pub renderer_memory_mb: u64
+    pub compile_jobs: u64
+}
+
+pub fn model_from_device_id(microsoft: bool, device_id: u32) -> Console {
+    if !microsoft {
+        .Unknown
+    } else if device_id == 0x1D27FABB {
+        .SeriesS
+    } else if device_id == 0x2F7A3DFF {
+        .SeriesX
+    } else if device_id == 0xDE8A5661 {
+        .SeriesXDevkit
+    } else if device_id == 0x768BAE26 || device_id == 0x2A7361D9 || device_id == 0x5AD617C7 || device_id == 0x10F7CDE3 {
+        .XboxOne
+    } else {
+        .Unknown
+    }
+}
+
+pub fn model_name(m: Console) -> str {
+    match m {
+        .SeriesS => "Xbox Series S",
+        .SeriesX => "Xbox Series X",
+        .SeriesXDevkit => "Xbox Series X dev kit",
+        .XboxOne => "Xbox One family",
+        .Unknown => "unknown console",
+    }
+}
+
+pub fn mode_key(m: Mode) -> str {
+    match m {
+        .SeriesS => "series_s",
+        .SeriesX => "series_x",
+        .Automatic => "auto",
+    }
+}
+
+pub fn mode_from_key(key: str) -> Mode {
+    if key == "series_s" {
+        .SeriesS
+    } else if key == "series_x" {
+        .SeriesX
+    } else {
+        .Automatic
+    }
+}
+
+pub fn mode_from_name(name: str) -> Mode {
+    mode_from_key(name)
+}
+
+pub fn mode_from_index(i: u32) -> Mode {
+    if i == 1 {
+        .SeriesS
+    } else if i == 2 {
+        .SeriesX
+    } else {
+        .Automatic
+    }
+}
+
+pub fn mode_to_index(m: Mode) -> u32 {
+    match m {
+        .SeriesS => 1,
+        .SeriesX => 2,
+        .Automatic => 0,
+    }
+}
+
+pub fn console_from_index(i: u32) -> Console {
+    if i == 1 {
+        .SeriesS
+    } else if i == 2 {
+        .SeriesX
+    } else if i == 3 {
+        .SeriesXDevkit
+    } else if i == 4 {
+        .XboxOne
+    } else {
+        .Unknown
+    }
+}
+
+pub fn console_to_index(c: Console) -> u32 {
+    match c {
+        .SeriesS => 1,
+        .SeriesX => 2,
+        .SeriesXDevkit => 3,
+        .XboxOne => 4,
+        .Unknown => 0,
+    }
+}
+
+pub fn console_from_name(name: str) -> Console {
+    if name == "series_s" {
+        .SeriesS
+    } else if name == "series_x" {
+        .SeriesX
+    } else if name == "series_x_devkit" {
+        .SeriesXDevkit
+    } else if name == "xbox_one" {
+        .XboxOne
+    } else {
+        .Unknown
+    }
+}
+
+pub fn renderer_settings_key(r: Renderer) -> str {
+    match r {
+        .D3d12 => "d3d12",
+        .VulkanDozen => "vulkan",
+    }
+}
+
+pub fn renderer_from_settings_key(key: str) -> Renderer {
+    if key == "d3d12" {
+        .D3d12
+    } else {
+        .VulkanDozen
+    }
+}
+
+pub fn renderer_from_index(i: u32) -> Renderer {
+    if i == 1 {
+        .D3d12
+    } else {
+        .VulkanDozen
+    }
+}
+
+pub fn renderer_to_index(r: Renderer) -> u32 {
+    if r == .D3d12 {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn renderer_env_value(r: Renderer) -> str {
+    if r == .D3d12 {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+pub fn renderer_display_name(r: Renderer) -> str {
+    match r {
+        .D3d12 => "D3D12",
+        .VulkanDozen => "Vulkan + Dozen",
+    }
+}
+
+pub fn series_s() -> Profile {
+    Profile {
+        key: "series_s",
+        name: "Series S",
+        summary: "Minimum preset, 60 fps, <5 GB Series S shared RAM+VRAM target; one build job",
+        memory_mb: 5120,
+        renderer_memory_mb: 2048,
+        compile_jobs: 1,
+    }
+}
+
+pub fn series_x() -> Profile {
+    Profile {
+        key: "series_x",
+        name: "Series X",
+        summary: "Low preset, 60 fps, up to 4 GB renderer cap, 1.5 GB textures, 512 MB mirrors; two build jobs",
+        memory_mb: 8192,
+        renderer_memory_mb: 4096,
+        compile_jobs: 2,
+    }
+}
+
+// The mode the player chose; Auto picks by the console, and an unknown console gets the Series S's (the safer one).
+pub fn profile_for(mode: Mode, console: Console) -> Profile {
+    if mode == .SeriesS {
+        return series_s()
+    }
+    if mode == .SeriesX {
+        return series_x()
+    }
+    if console == .SeriesX || console == .SeriesXDevkit {
+        series_x()
+    } else {
+        series_s()
+    }
+}
+
+pub fn renderer_memory_cap_mb(p: Profile, expected_limit_bytes: u64) -> u64 {
+    let fallback = if p.renderer_memory_mb < 2048 {
+        p.renderer_memory_mb
+    } else {
+        2048
+    }
+    if expected_limit_bytes == 0 {
+        return fallback
+    }
+    let half = expected_limit_bytes / 1048576 / 2
+    let half_at_least_one = if half < 1 {
+        1
+    } else {
+        half
+    }
+    if p.renderer_memory_mb < half_at_least_one {
+        p.renderer_memory_mb
+    } else {
+        half_at_least_one
+    }
+}
+
+// The environment the launcher gives the game's start for a profile (xbox/app/profiles.cpp p.env).
+pub fn profile_env(p: Profile, name: str) -> str {
+    if p.key == "series_s" {
+        match name {
+            "RX_VK_VRAM_MB" => "768",
+            "RX_VK_MIRROR_MB" => "256",
+            "RX_VK_IMAGE_PREALLOC" => "0",
+            "RX_VK_AUTO_PRESET" => "0",
+            "RX_VK_WORKERS" => "1",
+            "RX_VK_LOAD_WORKERS" => "1",
+            _ => "",
+        }
+    } else if p.key == "series_x" {
+        match name {
+            "RX_VK_VRAM_MB" => "1536",
+            "RX_VK_MIRROR_MB" => "512",
+            "RX_VK_IMAGE_PREALLOC" => "0",
+            "RX_VK_AUTO_PRESET" => "0",
+            "RX_VK_WORKERS" => "2",
+            "RX_VK_LOAD_WORKERS" => "2",
+            _ => "",
+        }
+    } else {
+        ""
+    }
+}
+
+// The text of the game's settings/launcher.ini: the profile's lines and the Output resolution row. This is the
+// empty-option case the frozen ABI 2 ys_game_settings export writes; the newer optional rows are written only by
+// game_settings_with, which mirrors the C++ game_settings() optional arguments.
+pub fn game_settings(p: Profile, output_res: str) -> str {
+    game_settings_with(p, output_res, "", "", "", "")
+}
+
+// game_settings plus the optional rows: Game language, the overlay's two fps_counter keys, dlss from the Upscaler row
+// and frame_generation (2 = Fixed, 2x). Same order and mapping as xbox/app/profiles.cpp; no line for an empty value.
+pub fn game_settings_with(p: Profile, output_res: str, game_language: str, overlay: str, upscaler: str, frame_generation: str) -> str {
+    let out = ""
+    if p.key == "series_s" {
+        out.push("quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\n")
+    } else if p.key == "series_x" {
+        out.push("quality_preset=2\nresolution=2\nupscaling=2\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=2\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\n")
+    }
+    out.push("output_res=")
+    out.push(output_res)
+    out.push("\n")
+    if !game_language.is_empty() {
+        out.push("game_language=")
+        out.push(game_language)
+        out.push("\n")
+    }
+    if !overlay.is_empty() {
+        if overlay == "off" {
+            out.push("fps_counter=0\nfps_counter_load=0\n")
+        } else if overlay == "full" {
+            out.push("fps_counter=1\nfps_counter_load=1\n")
+        } else {
+            out.push("fps_counter=1\nfps_counter_load=0\n")
+        }
+    }
+    if !upscaler.is_empty() {
+        if upscaler == "fsr31" {
+            out.push("dlss=3\n")
+        } else {
+            out.push("dlss=0\n")
+        }
+    }
+    if !frame_generation.is_empty() {
+        if frame_generation == "on" {
+            out.push("frame_generation=2\n")
+        } else {
+            out.push("frame_generation=0\n")
+        }
+    }
+    out
+}
+
+// settings.toml without the game's record of those lines, so its next start sets each of them again (Reset defaults).
+// Translation of xbox/app/profiles.cpp forget_game_settings: drop lines whose first non-blank text is `launcher_read =`.
+pub fn forget_game_settings(toml: str) -> str {
+    let out = ""
+    for line in toml.lines() {
+        let key: u64 = 0
+        while key < line.len() {
+            let b = line.byte(key)
+            if b != 32 && b != 9 {
+                break
+            }
+            key += 1
+        }
+        let drop = false
+        if key + 13 <= line.len() && line[key..key + 13] == "launcher_read" {
+            let next = key + 13
+            while next < line.len() {
+                let b = line.byte(next)
+                if b != 32 && b != 9 {
+                    break
+                }
+                next += 1
+            }
+            if next < line.len() && line.byte(next) == 61 {
+                drop = true
+            }
+        }
+        if !drop {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+// Hours the on-console build is expected to take: the PC's known build time scaled by the CPU benchmark and by the
+// files compiled at once. pc_minutes and pc_bench_all_ms are the PC's, console_bench_one_ms the console's.
+pub fn build_hours(pc_minutes: f64, pc_bench_all_ms: f64, pc_threads: u64, console_bench_one_ms: f64, jobs: u64) -> f64 {
+    if pc_minutes <= 0.0 || pc_bench_all_ms <= 0.0 || pc_threads == 0 || console_bench_one_ms <= 0.0 || jobs == 0 {
+        return 0.0
+    }
+    let pc_work = pc_minutes * pc_threads.to_f64() / pc_bench_all_ms
+    pc_work * console_bench_one_ms / jobs.to_f64() / 60.0
+}

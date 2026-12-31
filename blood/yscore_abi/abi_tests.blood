@@ -1,0 +1,83 @@
+// The exported functions are plain Blood functions to tests in this package.
+namespace yscore_abi
+
+test "C ABI exports map modes and consoles" {
+    assert abi_version() == 2
+    assert profile_index(0, 1) == 0
+    assert profile_index(0, 2) == 1
+    assert profile_index(0, 3) == 1
+    assert profile_index(0, 0) == 0
+    assert profile_index(2, 1) == 1
+    assert profile_index(1, 2) == 0
+    assert profile_memory_mb(2, 1) == 8192
+    assert profile_memory_mb(1, 2) == 5120
+    assert compile_jobs(1, 1) == 1
+    assert compile_jobs(2, 1) == 2
+    assert renderer_memory_cap_mb(2, 1, 5 * 1073741824) == 2560
+    assert renderer_memory_cap_mb(2, 1, 8 * 1073741824) == 4096
+    assert renderer_memory_cap_mb(1, 1, 0) == 2048
+}
+
+test "C ABI build progress and json text" {
+    let p = yscore.BuildProgress.new()
+    build_progress_init(mut p)
+    assert p.fraction < 0.0
+    let out = std.Vec.zeroed_u8(160)
+    assert build_progress_words(p, mut out) == 0
+    build_progress_line(mut p, "{\"v\":1,\"type\":\"progress\",\"overall\":0.075}")
+    let n = build_progress_words(p, mut out)
+    assert n == 2
+    let got = std.text.from_utf8_lossy(out[0..n])
+    assert got == "7%"
+    let small = std.Vec.zeroed_u8(1)
+    assert build_progress_words(p, mut small) == 0
+    let j = std.Vec.zeroed_u8(160)
+    let jn = json_text("{\"type\":\"unit\",\"result\":\"cached\"}", "result", mut j)
+    let jgot = std.text.from_utf8_lossy(j[0..jn])
+    assert jgot == "cached"
+    assert json_text("{\"type\":\"log\"}", "result", mut j) == 0
+}
+
+test "C ABI optimise progress and start words" {
+    let o = yscore.OptimiseProgress.new()
+    optimise_init(mut o)
+    optimise_begin(mut o, 0)
+    optimise_bytes(mut o, 4294967296, 17179869184)
+    let out = std.Vec.zeroed_u8(160)
+    let n = optimise_words(o, mut out)
+    assert n > 0
+    let got = std.text.from_utf8_lossy(out[0..n])
+    assert got == "5%  |  step 1 of 6  |  4.0 of 16.0 GB"
+    let tiny = std.Vec.zeroed_u8(1)
+    assert optimise_words(o, mut tiny) == 0
+    assert optimise_line(mut o, "progress: 100/200") == 1
+    assert optimise_line(mut o, "not progress") == 0
+    optimise_begin(mut o, 9)
+    assert o.step == 0
+    let sw = std.Vec.zeroed_u8(64)
+    let sn = start_words(125, mut sw)
+    assert std.text.from_utf8_lossy(sw[0..sn]) == "Starting the game  |  2 min 05 s"
+    assert start_words(125, mut tiny) == 0
+    assert start_failed("rx: device lost") == 1
+    assert start_failed("still starting") == 0
+}
+
+test "C ABI last run handles" {
+    let h = last_run_new()
+    assert h != 0
+    assert last_run_place(h, "/unused") == 1
+    let out = std.Vec.zeroed_u8(32)
+    assert last_run_before(h, mut out) == 0
+    assert last_run_free(h) == 1
+    assert last_run_free(h) == 0
+    assert last_run_place(h, "/unused") == 0
+    assert last_run_started(111, "v") == 0
+    assert last_run_before(0, mut out) == 0
+    let bad = [255u8, 254u8]
+    let h2 = last_run_new()
+    assert last_run_place(h2, bad) == 0
+    assert last_run_free(h2) == 1
+    let tiny = std.Vec.zeroed_u8(1)
+    assert start_words(7, mut tiny) == 0
+}
+

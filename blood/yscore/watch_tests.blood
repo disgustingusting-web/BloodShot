@@ -1,0 +1,286 @@
+// Tests for watch.blood: the Test 05 stop rules on synthetic log lines.
+namespace yscore
+
+fn play_line(n: u64) -> str {
+    "07:00:0${n}  Play: this game was built by v4.1.2.147 (its file: 2026-12-30 06:08, 784.7 MB)"
+}
+
+fn status_line(frames: u64) -> str {
+    "07:01:00  status: 07:01:00, 1:00 in: ${frames} frames shown of ${frames} asked for (52.2 a second), 4100 MB in use (most 4100) of 5120"
+}
+
+test "watch: a device lost line stops and keeps the last line and frame" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let started = s.feed(.Launcher, play_line(1), 0, limits)
+    assert started.stop is .None
+    assert started.notice.contains("Play 1 started")
+    assert started.notice.contains("300 s")
+    let moved = s.feed(.Launcher, status_line(100), 1000, limits)
+    assert moved.stop is .None
+    assert s.last_frame == .Some(100)
+    let hit = s.feed(.Launcher, "07:02:00  YeetShot: d3d12: device lost: CreateCommittedResource failed (0x887a0005)", 2000, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .DeviceLost
+    assert stop.reason.contains("device lost")
+    assert stop.frame == .Some(100)
+    assert stop.line.contains("CreateCommittedResource")
+    assert stop.file == "launcher.log"
+    assert stop.text().contains("last frame: 100")
+    assert stop.text().contains("Do not press more keys")
+}
+
+test "watch: normal DRED startup line is ignored and DRED says is a stop" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let normal = s.feed(.Launcher, "07:01:53  d3d12: DRED: page faults on; breadcrumbs off (on at the start after a lost device)", 1000, limits)
+    assert normal.stop is .None
+    let dred = s.feed(.Game, "d3d12: DRED says the device hung", 2000, limits)
+    let .Some(stop) = dred.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .Dred
+    assert stop.file == "longshot_log.txt"
+}
+
+test "watch: build.log text never triggers the game stop phrases" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    assert s.feed(.Build, "{\"type\":\"log\",\"text\":\"device lost in a source note\"}", 0, limits).stop is .None
+    assert s.feed(.Build, "{\"type\":\"log\",\"text\":\"DRED says the device hung\"}", 1, limits).stop is .None
+    assert s.feed(.Build, "{\"type\":\"log\",\"text\":\"stopped without being closed\"}", 2, limits).stop is .None
+    assert s.feed(.Build, "{\"type\":\"log\",\"text\":\"The game crashed (v4.2.0.163). memory full\"}", 3, limits).stop is .None
+}
+
+test "watch: a crash line stops and points at the crash dump rule" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let hit = s.feed(.Launcher, "07:14:16  The last game (app v4.0.46.108) stopped without being closed: a crash, or the console ended it. Its last status: status: 07:12:53", 0, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .Crash
+    assert stop.report.is_empty()
+    assert stop.text().contains("Never post a dump")
+}
+
+test "watch: the Test 11 crash line stops and keeps the report path" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let hit = s.feed(.Launcher, "22:48:05  The game crashed (v4.1.1.137). The game stopped without a word. Most often the console closed it, for its memory or from the console's own menu. The report: E:\\Longshot\\crash_reports\\crash_2026-12-29_22-48-05.txt", 0, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .Crash
+    assert stop.reason.contains("the game crashed")
+    assert stop.report.contains("crash_2026-12-29_22-48-05.txt")
+    assert stop.text().contains("crash report:")
+    assert stop.text().contains("Never post a dump")
+}
+
+test "watch: the Test 13 crash line stops after a suspend and keeps frame and report" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Launcher, status_line(40287), 1000, limits)
+    s.feed(.Launcher, "21:15:04  The console suspends the app.", 2000, limits)
+    let hit = s.feed(.Launcher, "21:17:27  The game crashed (v4.2.0.163). The game's memory was full, and it stopped without a word: most likely the console closed it for that. The report: Q:\\Users\\UserMgr2\\AppData\\Local\\Packages\\YeetShot_81j4gkca3pdm8\\LocalState\\Longshot\\crash_reports\\crash_2026-12-30_21-17-27.txt", 3000, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .Crash
+    assert stop.reason.contains("the game crashed")
+    assert stop.frame == .Some(40287)
+    assert stop.report.contains("crash_2026-12-30_21-17-27.txt")
+    assert stop.text().contains("crash report:")
+}
+
+test "watch: picture stall is 5 minutes after Play and 3 minutes after Load or a later Play" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Launcher, status_line(100), 1000, limits)
+    assert s.tick(300999, limits).stop is .None
+    let first = s.tick(301000, limits)
+    let .Some(stop) = first.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .PictureStall
+    assert stop.reason.contains("300 s")
+    assert stop.reason.contains("after Play")
+    assert stop.frame == .Some(100)
+
+    let later = WatchState.new()
+    later.feed(.Launcher, play_line(1), 0, limits)
+    later.feed(.Launcher, "07:10:29  The console suspends the app.", 2000, limits)
+    later.feed(.Launcher, play_line(2), 3000, limits)
+    later.feed(.Launcher, status_line(200), 4000, limits)
+    assert later.tick(183999, limits).stop is .None
+    let hit = later.tick(184000, limits)
+    let .Some(stop2) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop2.kind == .PictureStall
+    assert stop2.reason.contains("180 s")
+    assert stop2.reason.contains("after Load or a later Play")
+    assert stop2.frame == .Some(200)
+}
+
+test "watch: the same frame count does not reset the stall timer, a new frame does" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Launcher, status_line(100), 1000, limits)
+    s.feed(.Launcher, status_line(100), 100000, limits)
+    assert s.tick(300999, limits).stop is .None
+    assert s.tick(301000, limits).stop is .Some(_)
+
+    let moving = WatchState.new()
+    moving.feed(.Launcher, play_line(1), 0, limits)
+    moving.feed(.Launcher, status_line(100), 1000, limits)
+    moving.feed(.Launcher, status_line(101), 200000, limits)
+    assert moving.tick(400000, limits).stop is .None
+    assert moving.tick(500000, limits).stop is .Some(_)
+}
+
+test "watch: no new line stops after Play or Load/later Play" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    assert s.tick(299999, limits).stop is .None
+    let hit = s.tick(300000, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .MissingLines
+    assert stop.reason.contains("no new line for 300 s after Play")
+
+    let later = WatchState.new()
+    later.feed(.Launcher, play_line(1), 0, limits)
+    later.feed(.Launcher, "07:00:05  The console suspends the app.", 5000, limits)
+    later.feed(.Launcher, play_line(2), 6000, limits)
+    assert later.tick(185999, limits).stop is .None
+    let hit2 = later.tick(186000, limits)
+    let .Some(stop2) = hit2.stop else {
+        assert false
+        return
+    }
+    assert stop2.kind == .MissingLines
+    assert stop2.reason.contains("no new line for 180 s after Load or a later Play")
+}
+
+test "watch: a black-screen prompt comes after 10 minutes with no frames" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Game, "07:01:00  [hos host] some game line without a frame count", 500000, limits)
+    let before = s.tick(599999, limits)
+    assert before.stop is .None
+    assert before.notice == ""
+    let prompt = s.tick(600000, limits)
+    assert prompt.stop is .None
+    assert prompt.notice.contains("Black-screen check")
+    assert prompt.notice.contains("no frames yet for 600 s")
+    let again = s.tick(700000, limits)
+    assert again.notice == ""
+}
+
+test "watch: a build stops only when build.log has no new line for 10 minutes" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let started = s.feed(.Launcher, "05:59:01  Build: ROMFS E:\\Longshot\\game\\romfs, ExeFS E:\\Longshot\\game\\exefs, into E:\\Longshot\\game", 0, limits)
+    assert started.notice.contains("Build started")
+    assert s.build_active
+    let line = s.feed(.Build, "{\"v\":1,\"type\":\"log\",\"text\":\"building\"}", 5000, limits)
+    assert line.stop is .None
+    assert s.tick(604999, limits).stop is .None
+    let hit = s.tick(605000, limits)
+    let .Some(stop) = hit.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .BuildStall
+    assert stop.reason.contains("600 s")
+    assert stop.file == "build.log"
+    assert stop.text().contains("last line [build.log]")
+
+    let ended = WatchState.new()
+    ended.feed(.Launcher, "05:59:01  Build: ROMFS E:\\Longshot\\game\\romfs", 0, limits)
+    let end = ended.feed(.Launcher, "06:09:38  Build: ended with 0 after 10 min, 134.1 GB free", 1000, limits)
+    assert end.notice.contains("Build ended")
+    assert !ended.build_active
+    assert ended.tick(900000, limits).stop is .None
+}
+
+test "watch: precompile ends a build and is not a game play" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, "05:59:01  Build: ROMFS E:\\Longshot\\game\\romfs", 0, limits)
+    s.feed(.Launcher, "06:09:54  Precompile starts. Keep YeetShot on the screen", 1000, limits)
+    assert !s.build_active
+    assert !s.play_active
+    s.feed(.Launcher, "07:01:52  Play: Series S mode; the app has 397 MB in use of 5120 before the game loads.", 2000, limits)
+    assert s.play_count == 0
+    assert !s.play_active
+}
+
+test "watch: the fifth start is a stop and the fourth is a warning" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    let first = s.feed(.Launcher, play_line(1), 0, limits)
+    assert first.stop is .None
+    for n in 2..=4 {
+        s.feed(.Launcher, "07:10:29  The console suspends the app.", n * 1000, limits)
+        let u = s.feed(.Launcher, play_line(n), n * 1000 + 100, limits)
+        assert u.stop is .None
+        if n == 4 {
+            assert u.notice.contains("Play 4 of 4")
+        }
+    }
+    s.feed(.Launcher, "07:10:29  The console suspends the app.", 9000, limits)
+    let fifth = s.feed(.Launcher, play_line(5), 9100, limits)
+    let .Some(stop) = fifth.stop else {
+        assert false
+        return
+    }
+    assert stop.kind == .TooManyStarts
+    assert stop.reason.contains("more than 4 starts")
+}
+
+test "watch: begin_live keeps the phase and counts only new plays" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Launcher, status_line(120), 1000, limits)
+    s.feed(.Launcher, "07:01:10  The console suspends the app.", 2000, limits)
+    s.feed(.Launcher, play_line(2), 3000, limits)
+    s.feed(.Launcher, status_line(240), 4000, limits)
+    assert s.play_count == 2
+    s.begin_live(10000)
+    assert s.play_active
+    assert s.play_count == 1
+    assert s.last_frame == .Some(240)
+    assert s.tick(309999, limits).stop is .None
+}
+
+test "watch: summary reports phase, frame and counts" {
+    let limits = WatchLimits.default()
+    let s = WatchState.new()
+    s.feed(.Launcher, play_line(1), 0, limits)
+    s.feed(.Game, "07:01:00  [hos host] status: 07:01:00, 1:00 in: 321 frames shown of 321 asked for", 1000, limits)
+    let text = s.summary()
+    assert text.contains("phase=play")
+    assert text.contains("plays=1")
+    assert text.contains("last frame: 321")
+    assert text.contains("game_lines=1")
+}
