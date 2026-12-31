@@ -285,5 +285,12 @@ python -I (Join-Path $XboxRoot 'make_assets.py') $pkg
 if ($LASTEXITCODE) { throw 'make_assets.py failed' }
 
 $msix = Join-Path $XboxOut 'Longshot.msix'
-New-SignedPackage $pkg $msix -Unsigned:$Unsigned
+if ($Unsigned) {
+    # (a test package without a signing key or a certificate: makeappx packs it, and no signtool signs it)
+    $bin = Get-SdkBin
+    & (Join-Path $bin 'makeappx.exe') pack /o /d $pkg /p $msix | Out-Null
+    if ($LASTEXITCODE) { throw "makeappx failed ($LASTEXITCODE)" }
+} else {
+    New-SignedPackage $pkg $msix
+}
 Write-Host "built $msix"
