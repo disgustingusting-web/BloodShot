@@ -13,7 +13,7 @@ First console check that the signed test app starts on a Series S with the stati
 
 ## Safety steps
 
-- [ ] Back up saves first: start the app once or check that `Longshot\save-backups` exists on the USB drive.
+- [ ] Back up saves first: plug in the USB drive with your game files, start the **existing** YeetShot once, check that the ROMFS row shows the USB folder, then check that `Longshot\save-backups` exists on the drive.
 - [ ] Do not uninstall YeetShot first. Install over it. Uninstall deletes settings, saves and any game stored internally.
 - [ ] Use a version higher than the installed app. Windows cannot downgrade; recovery may need an uninstall.
 - [ ] Do not share game files, keys or crash dumps. Check logs for private folder names before posting.
@@ -38,7 +38,7 @@ First console check that the signed test app starts on a Series S with the stati
 The launcher writes these lines to `launcher.log`, not on screen:
 
 - [ ] `Blood shadow: self-test 136 checks, 0 differences (ABI 2).`
-- [ ] `Blood shadow: active profile <profile key>, 5 checks, 0 differences.` (only if the game-start or Precompile path runs)
+- [ ] `Blood shadow: active profile <profile key>, 5 checks, 0 differences.` This line is not expected when no built game exists; it appears only if the game-start or Precompile path runs.
 - [ ] None of these failure lines: `Blood shadow: difference in ...`, `Blood shadow: difference in trap code after ...`, `Blood shadow: difference in ys_abi_version: ...; self-test skipped.`
 
 ## Pass or stop
