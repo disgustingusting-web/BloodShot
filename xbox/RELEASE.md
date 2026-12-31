@@ -1,9 +1,10 @@
-# YeetShot Xbox Series S and X D3D12 (v4.2.1.0) - Bright spots, silent crashes and a build that says what it does
+# YeetShot Xbox Series S and X D3D12 (v4.3.0.0) - A benchmark, fewer crashes and a build that finishes
 
 > **The only official website is [yeetshot.com](https://yeetshot.com), and the only official documentation is
 > [docs.yeetshot.com](https://docs.yeetshot.com).** YeetShot's downloads are the releases of this GitHub repository. No other site is ours.
 
-An experimental build. **No console has run what is new here yet.** It was tested on a PC only. If something goes wrong, the last section says what to send.
+An experimental build. **No console has confirmed what is new here yet.** Players have run some of its test builds, but the newest parts were tested on a PC
+only: the benchmark of 5 areas, the owl's fix in Hyrule Field and the linker that can't be stopped. If something goes wrong, the last section says what to send.
 Everything in [4.2.0](https://github.com/Yeetbot159/Yeetshot/releases/tag/xbox-v4.2.0) is in it.
 
 On an Xbox in Dev Mode `Longshot.msix` is all you need: players installed it without the certificate. `LongshotXbox.cer` is for a Windows PC.
@@ -68,6 +69,10 @@ At the end YeetShot joins the game's 623 files. Its first try never worked on a 
 - **A linker that stands still is noticed after 3 minutes.** On a Series X it worked for one minute and then did nothing at all, on the internal drive as well.
   YeetShot now stops it and links again with one thread. If the app was closed in the middle of a link, the next build does so from the start. Why it stands
   still is not known yet. One Series X that failed three times linked with this version. The log says how far it had come.
+- **A linker that can't be stopped no longer ends the build** (issue 47). On a Series X it worked for about a minute, stood still, and did not go away when it
+  was stopped; YeetShot told the player to restart the console, and the next build went through. The next linker, with one thread, now starts beside it after 2
+  minutes if there is memory for both. The game is then finished, and the screen asks you to restart the console before you play. One that is writing the game
+  gets 9 minutes, as it may only wait for the drive. Why it stands still is still not known: the log now says how far it had come and how much memory it held.
 - **A first step that stands still says so.** On a Series S "Reading your game files" stood 20 minutes at 0.0%. It is usually short, so each minute past the first
   is now told, with whether it still works, and after 5 minutes of nothing what to do: restart the console and build again. Why it stood still is not known.
 - **The log of the build before is kept**, as `build.previous.log` beside `build.log`. Building again wrote over the log that said where it had stopped.
@@ -106,6 +111,18 @@ twice, as the console refuses the way YeetShot asks to share it with the graphic
 **Debug tab, Benchmark:** choose 30 seconds, 1 minute or 3 minutes, close the menu and play. It shows the average frame rate, the 1% low, the longest frame and
 how often the picture froze, next to your last result. The same is in the log as lines that begin with `benchmark:`, so you can copy them into a report. Walk the
 same way each time when you compare two settings. Opening the menu stops it.
+
+**Or choose 5 areas, and it plays by itself** for about five minutes:
+1. It copies your saves.
+2. It takes Link to Kokiri Forest, Hyrule Field, the Market, Goron City and Zora's Domain and runs around in each. The first one he enters on foot, through
+   the gate, so that a normal loading screen is timed too.
+3. It writes everything down: each area's frame rate, its longest freeze, the loading times, and where Link was and how it ran every second. You find the
+   report in `Longshot\benchmark_reports` on your drive. It holds no game or save data, so you can attach it to an issue.
+4. It puts your saves back as they were. **Load your save afterwards** to go on from where you were.
+
+You can stop it at any time by opening the menu; your saves are put back then too. If the game closes during it, nothing is put back by itself: the copy is in
+`save\.benchmark`, and YeetShot's own backups from each start are in `Longshot\save-backups`. It has been tested on a computer without the game, not on a
+console yet.
 
 ## Play reminds you of Precompile (issue 43)
 After a crash a player pressed Play without Precompile. The Deku Tree was very dark, and some of its textures came in minutes later.
