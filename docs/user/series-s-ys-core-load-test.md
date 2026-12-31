@@ -7,7 +7,7 @@ First console check that the signed test app starts on a Series S with the stati
 - [ ] An Xbox Series S in Developer Mode, and a PC or phone on the same network.
 - [ ] A USB drive formatted as NTFS with your own game files at `Longshot\game\romfs` and `Longshot\game\exefs` (with `main`). No built game is needed. With a ROMFS folder selected, the launcher writes `Longshot\launcher.log` on the USB drive; without one the log stays in the app's local storage.
 - [ ] A **signed** test package `Longshot.msix` from the current `bloodshot` commit: run the **Signed Test Package** workflow by hand with the version (or build locally with `build.ps1` (no `-Unsigned`), `-RendererD3D12` and `-NoTools`). The unsigned BloodShot CI artifact cannot be installed through Device Portal.
-- [ ] A package version higher than any YeetShot already installed (for example `4.3.1.0`, above the `4.3.0.0` release). On a console with no YeetShot, `1.0.0.x` is fine.
+- [ ] A package version higher than any YeetShot or test package already installed (for example `4.3.1.0`, above the `4.3.0.0` release). On a console with no YeetShot, `1.0.0.x` is fine.
 - [ ] `LongshotXbox.cer` kept on the PC (the console does not need it).
 - [ ] The commit, build command, package SHA-256 and certificate thumbprint written down.
 
