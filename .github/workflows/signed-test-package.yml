@@ -2,12 +2,13 @@ name: Signed Test Package
 
 # Builds a signed -NoTools D3D12 test package on windows-latest for the Series S UWP load test and keeps it as an
 # artifact for 7 days. It signs with a self-signed CN=LongshotXbox certificate (exported beside the .msix), needs no
-# signing key and publishes no release. Dispatch it by hand with a version higher than the installed YeetShot.
+# signing key and publishes no release. Dispatch it by hand with a version higher than any already-installed YeetShot or
+# test package.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Package version (four numbers, higher than the installed YeetShot; for example 4.3.1.0)'
+        description: 'Package version (four numbers, higher than any YeetShot or test package already installed; for example 4.3.1.0)'
         required: true
         default: '4.3.1.0'
         type: string
@@ -86,6 +87,28 @@ jobs:
           if ($LASTEXITCODE) { throw "the package check failed ($LASTEXITCODE)" }
         env:
           PACKAGE_VERSION: ${{ inputs.version }}
+
+      # (the .msix must carry a valid signature from the exported CN=LongshotXbox certificate: trust the certificate on
+      # the throwaway runner for this check only, then verify the package with signtool)
+      - name: Verify the package signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\xbox\common.ps1
+          $msix = (Resolve-Path 'xbox\out\Longshot.msix').Path
+          $cer = (Resolve-Path 'xbox\out\LongshotXbox.cer').Path
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
+          foreach ($name in 'Root', 'TrustedPeople') {
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($name, 'LocalMachine')
+            try {
+              $store.Open('ReadWrite')
+              $store.Add($cert)
+            } finally {
+              $store.Close()
+            }
+          }
+          & (Join-Path (Get-SdkBin) 'signtool.exe') verify /pa /v $msix
+          if ($LASTEXITCODE) { throw "signtool did not verify the package signature ($LASTEXITCODE)" }
 
       - name: Write package details (commit, version, hashes, certificate)
         shell: pwsh
