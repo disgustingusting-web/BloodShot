@@ -46,9 +46,9 @@ Ocarina of Time are trademarks of Nintendo.
 
 - **Upstream is YeetShot.** Releases, downloads, support, the website and the issue tracker belong to
   [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot). This fork publishes no releases of its own.
-- **What is different here:** this fork tracks upstream `xbox-series-5gb` and adds an experimental **Blood 0.0.28
-  launcher core** on the `blood-rework` branch. [BLOODSHOT.md](BLOODSHOT.md) lists the changes, the PC test results and
-  what is still unverified.
+- **What is different here:** `xbox-series-5gb` mirrors upstream so it can fast-forward cleanly, and the `bloodshot`
+  branch holds the fork notes in [BLOODSHOT.md](BLOODSHOT.md). The `blood-rework` branch adds an experimental
+  **Blood 0.0.28 launcher core**; BLOODSHOT.md lists the changes, the PC test results and what is still unverified.
 - **Credit stays with the original projects.** YeetShot, Longshot and Hookshot remain the work of their authors and
   contributors; see [License](#license) and [Credits](#credits). The fork's own changes are under the same
   GPL-3.0-or-later license.
@@ -188,7 +188,6 @@ In the game, press **View and Menu together** (Select and Start) for the game's 
 counter. Not every graphics row does something with Direct3D 12.
 
 The short version of this guide is [`docs/user/xbox-install.md`](docs/user/xbox-install.md).
-
 
 ## The launcher, row by row
 

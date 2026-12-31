@@ -1,6 +1,6 @@
 # BloodShot
 
-**BloodShot** is the `disgustingusting-web` fork of [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot). Its default branch, `xbox-series-5gb`, is synced to upstream `xbox-series-5gb` (`5f1dd2eb`, 2026-12-31) and adds only this file and the fork notice in `README.md`. The fork tracks our **Blood 0.0.28 launcher core rework**, **static-CRT `ys_core.dll` packaging**, and **Xbox Series S testing**.
+**BloodShot** is the `disgustingusting-web` fork of [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot). Its `xbox-series-5gb` branch mirrors upstream `xbox-series-5gb` so it can fast-forward cleanly; the fork notes live on the `bloodshot` branch. The fork tracks our **Blood 0.0.28 launcher core rework**, **static-CRT `ys_core.dll` packaging**, and **Xbox Series S testing**.
 
 No game files, keys, saves, ROMFS/ExeFS, or crash dumps are stored in this repository.
 
@@ -10,17 +10,18 @@ BloodShot is an unofficial fork. It is not endorsed by Yeetbot159, the YeetShot 
 
 | Branch | What it holds | Base |
 | --- | --- | --- |
-| `xbox-series-5gb` (default) | Upstream's branch, kept in sync, plus this file and the fork notice in `README.md` | Upstream `xbox-series-5gb` `5f1dd2eb` (merged as `988cab30`) |
-| `blood-rework` | The Blood 0.0.28 launcher core rework and its checks | Fork `xbox-series-5gb` `28e9a3a1` (upstream `09a66b72` plus `BLOODSHOT.md`) |
+| `xbox-series-5gb` | Exact mirror of upstream `xbox-series-5gb`; fast-forward only, with no fork commits | Upstream `xbox-series-5gb` (currently `392c5130`) |
+| `bloodshot` | Fork notes: this file and the fork notice in `README.md` | Upstream `xbox-series-5gb` `392c5130` |
+| `blood-rework` | The Blood 0.0.28 launcher core rework and its checks | Fork `xbox-series-5gb` `28e9a3a1` (upstream `09a66b72` plus the earlier `BLOODSHOT.md` commit) |
 
 ## What we worked on (Blood rework — `blood-rework` branch)
 
-The Blood rework lives on the fork branch `blood-rework`, based on the fork's `xbox-series-5gb` commit `28e9a3a1` (upstream `09a66b72` plus `BLOODSHOT.md`). It does not change `Yeetbot159/Yeetshot`. Summary of what was built and tested on PC:
+The Blood rework lives on the fork branch `blood-rework`, based on `28e9a3a1` (upstream `09a66b72` plus the earlier `BLOODSHOT.md` commit). It does not change `Yeetbot159/Yeetshot`. Summary of what was built and tested on PC:
 
 - **Pinned toolchain:** Blood `0.0.28` (`#905363dd`), workspace members `yscore`, `yscore_abi`, and `ysctl`.
 - **Portable core (`blood/yscore/`):** `profiles`, `settings`, `build_progress`, `optimise_progress`, `last_run`, and `logs`, with `MemFs`-backed Blood tests matching the C++ launcher rules. Updated for the synced base:
-  - profiles: Series S `resolution=3`, `sharpness=30`, and `anisotropic_filtering=0` on both profiles.
-  - settings: `shadow_res` default 1024 and the game-language, overlay, upscaler and frame-generation fields.
+  - profiles: Series S `resolution=3`, `sharpness=30`, and `anisotropic_filtering=0` on both profiles; `game_settings_with` mirrors the C++ optional Game language, overlay, Upscaler and Frame generation rows (ABI 2 `ys_game_settings` keeps the empty-option text).
+  - settings: `shadow_res` default 1024 and the game-language, overlay, upscaler and frame-generation fields; an empty `game_language=` clears the language as in C++.
   - last run: the 4-line file (`state`, `version`, `status`, `free_mb`) and the `crashed` state.
   - JSON text: spaces after the colon and quoted values handled as in the synced C++.
 - **C ABI (`blood/yscore_abi/`):** ABI version `2`, **30 exports** (`ys_core.dll`, generated `ys_core.h`, `ys_core.lib`), caller-owned `@repr(C)` progress structs, opaque `std.hot` handles for `LastRun`, strict UTF-8 for paths/versions/status lines, lossy UTF-8 for builder output lines, and no heap pointers crossing the boundary. ABI 2 stays frozen: the synced C++ `BuildProgress` is now time-based and `LastRun` has a 4th `free_mb` line and a `crashed` state, which the ABI 2 exports do not expose yet.
@@ -50,18 +51,18 @@ The Blood rework lives on the fork branch `blood-rework`, based on the fork's `x
 | `blood check` / `blood lint` | `ok: check`, **0 lint findings** |
 | `blood test` | **48 passed, 0 failed** |
 | `test_app` (synced C++ launcher tests) | **all passed** |
-| `ys_core.dll` size (static CRT) | **473,088 bytes** |
-| `ys_core.dll` SHA-256 | `70e8d3fccf584a4f52c69face07baaeb589c059eaecd5fa89c4cbdf1dac5cc85` |
+| `ys_core.dll` size (static CRT) | **478,208 bytes** |
+| `ys_core.dll` SHA-256 | `84b31722f82dc4fccda79f793144d7eb1ecc7a9ec00c09ea283003018bcbc976` |
 | Direct import DLLs | `KERNEL32.dll`, `bcrypt.dll`, `api-ms-win-core-synch-l1-2-0.dll` |
 | `uwp_gap.py --pe ys_core.dll --strict` | **108 of 108** imports in `WindowsApp.lib` (**0 outside**) |
-| `blood_shadow_test.exe` (`/MT`, no `vcruntime140.dll`) | **all passed (0 failed)**; 136-check self-test, 0 differences (ABI 2) |
+| `blood_shadow_test.exe` (`/MT`, no `vcruntime140.dll`) | **all passed (0 failed)**; 136-check self-test, 0 differences (ABI 2; game settings check covers the empty-option text) |
 | Local `-NoTools` smoke MSIX | `1.0.0.0`, 3.41 MB, 19 entries, 11 required files; `package.ps1 -D3D12 -NoTools` passed |
 
 ## Still unverified / next steps
 
 - **Console UWP load test:** `ys_core.dll` (static CRT, `std.sys.SystemFs`, `std.hot`) has **not** yet been loaded inside a real UWP app on an Xbox Series S/X. The local `1.0.0.0` smoke package used `-NoTools`, a placeholder D3D12 renderer, and a self-signed cert.
 - **Series S next console test (#45 on a nightly newer than `v4.2.0.171`):** collect the Precompile `shared memory:` lines, green-cube timing, bright/opal/missing character checks, and bare-foliage visual check (RGTC1 64x64 BC4 volume lead from Test 13; BC4 block targets `7fbf7850` and the later fixes are not in `v4.2.0.171`).
-- **Future sync:** `blood-rework` is based on `xbox-series-5gb` `28e9a3a1` (upstream `09a66b72`). The upstream commits after `09a66b72` — up to `5f1dd2eb`, including the updated 4.2.1.0 release notes, the pause-menu crash note, the D3D12 pipeline pressure fix (issue 46), the FPS counter benchmark, and the CodeFloe release copy — are on the default branch only. Bring them into `blood-rework` when needed, re-run the PC checks, and keep ABI 2 frozen or bump its version when its exports change.
+- **Future sync:** `xbox-series-5gb` mirrors upstream directly, so fast-forward it from `Yeetbot159/Yeetshot`; `bloodshot` holds this file and its README link on top of upstream `392c5130`; `blood-rework` is based on the older base `28e9a3a1` (upstream `09a66b72`), so bring newer upstream commits into it only when needed, re-run the PC checks, and keep ABI 2 frozen or bump its version when its exports change.
 
 ## Credit and license
 
