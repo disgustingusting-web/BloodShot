@@ -39,8 +39,23 @@ one**. Never commit, upload or share anything made from your game: builds, `romf
 YeetShot is an unofficial fan project, not affiliated with or endorsed by Nintendo or Microsoft. The Legend of Zelda and
 Ocarina of Time are trademarks of Nintendo.
 
+## BloodShot (this fork)
+
+**BloodShot** is an unofficial fork of [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot), maintained by
+`disgustingusting-web`. It is not endorsed by Yeetbot159, the YeetShot maintainers or the contributors credited below.
+
+- **Upstream is YeetShot.** Releases, downloads, support, the website and the issue tracker belong to
+  [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot). This fork publishes no releases of its own.
+- **What is different here:** this fork tracks upstream `xbox-series-5gb` and adds an experimental **Blood 0.0.28
+  launcher core** on the `blood-rework` branch. [BLOODSHOT.md](BLOODSHOT.md) lists the changes, the PC test results and
+  what is still unverified.
+- **Credit stays with the original projects.** YeetShot, Longshot and Hookshot remain the work of their authors and
+  contributors; see [License](#license) and [Credits](#credits). The fork's own changes are under the same
+  GPL-3.0-or-later license.
+
 ## Contents
 
+- [BloodShot (this fork)](#bloodshot-this-fork)
 - [Where it stands](#where-it-stands)
 - [Downloads](#downloads)
 - [Install on an Xbox](#install-on-an-xbox): [what you need](#what-you-need), [the app](#1-install-the-app),
@@ -173,6 +188,7 @@ In the game, press **View and Menu together** (Select and Start) for the game's 
 counter. Not every graphics row does something with Direct3D 12.
 
 The short version of this guide is [`docs/user/xbox-install.md`](docs/user/xbox-install.md).
+
 
 ## The launcher, row by row
 
@@ -342,6 +358,17 @@ game's memory in place. Much of this fork is about living within that and within
 
 The recompiler, the Vulkan renderer, the mods and the in-game menu are Longshot's and Hookshot's.
 
+### What BloodShot adds on top
+
+BloodShot keeps everything YeetShot and Longshot do. On the `blood-rework` branch it adds:
+
+- the **Blood 0.0.28 launcher core** (`blood/`): portable launcher rules for profiles, settings, build and optimise
+  progress, last run and logs, with Blood unit tests,
+- **`ys_core.dll`**: a thin C ABI with shadow parity against the C++ launcher, while the C++ path stays active,
+- **static-CRT packaging checks** for `ys_core.dll` and the UWP import gate in the package build.
+
+The Blood core is experimental and has not yet been loaded inside a UWP app on an Xbox. See [BLOODSHOT.md](BLOODSHOT.md).
+
 ## What is in this repository
 
 | Folder | What it is |
@@ -417,11 +444,12 @@ PC or console. [CONTRIBUTING.md](CONTRIBUTING.md) and the [developer docs](docs/
 
 YeetShot is free software under the [GNU General Public License, version 3 or later](LICENSE) (GPL-3.0-or-later), like
 Longshot and Hookshot. It is a modified version of Longshot, which is a modified version of Hookshot; the changes made
-since the Longshot fork are YeetShot's.
+since the Longshot fork are YeetShot's, and the changes made in BloodShot since the YeetShot fork are BloodShot's.
 
     Hookshot: Copyright (C) 2026 NotRexed and the Hookshot contributors
     Longshot: Copyright (C) 2026 the Longshot contributors
     YeetShot: Copyright (C) 2026 the YeetShot contributors
+    BloodShot: Copyright (C) 2026 the BloodShot contributors
 
 It includes code from Eden and suyu, which are under the GPL too. Third-party parts under other licenses that work with
 the GPL (Sirit, the Vulkan Memory Allocator, SDL, Opus, stb_truetype, zstd, shaderc with glslang and SPIRV-Tools, the
@@ -438,7 +466,8 @@ project's own GPL code.
 ## Credits
 
 YeetShot is a fork of Longshot, which is a fork of NotRexed's [Hookshot](https://github.com/NotRexed/Hookshot), and
-exists thanks to the work of many people:
+exists thanks to the work of many people. BloodShot is a fork of YeetShot; all of the credit below belongs to those
+projects and their contributors, and BloodShot keeps it unchanged:
 
 - **NotRexed**: [Hookshot](https://github.com/NotRexed/Hookshot), which Longshot is a fork of, BlueShell (Mario Kart World),
   Skybound (Tears of the Kingdom) and the a64-kit tools (host/ and the lifter's runtime are after them).
