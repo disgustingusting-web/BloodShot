@@ -31,6 +31,7 @@ param(
     [string]$RendererD3D12 = '',
     [string]$Dxil = '',
     [switch]$NoTools,        # (a launcher-only or developers' package: no on-console build tools)
+    [switch]$Unsigned,       # (a test package without a signature or certificate: the BloodShot CI artifact)
     [switch]$IncludeTools,   # (older scripts passed this to ask for the tools: they are bundled unless -NoTools)
     [string]$Builder = '',   # (a Windows longshot-builder.exe, copied into the package as tools/longshot-builder.exe)
     [string]$Blood = '',     # (blood.exe for the Blood core in blood/: defaults to BLOOD_BIN_DIR, PATH, then the usual install folder)
@@ -284,5 +285,5 @@ python -I (Join-Path $XboxRoot 'make_assets.py') $pkg
 if ($LASTEXITCODE) { throw 'make_assets.py failed' }
 
 $msix = Join-Path $XboxOut 'Longshot.msix'
-New-SignedPackage $pkg $msix
+New-SignedPackage $pkg $msix -Unsigned:$Unsigned
 Write-Host "built $msix"
