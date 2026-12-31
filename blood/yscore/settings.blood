@@ -177,7 +177,7 @@ pub fn parse_settings(ini: str) -> AppSettings {
             }
         } else if line.starts_with("game_language=") {
             let v = line[14..line.len()]
-            if v == "en-US" || v == "en-GB" || v == "fr" || v == "fr-CA" || v == "de" || v == "it" || v == "es" ||
+            if v == "" || v == "en-US" || v == "en-GB" || v == "fr" || v == "fr-CA" || v == "de" || v == "it" || v == "es" ||
                 v == "es-419" || v == "pt-BR" || v == "nl" || v == "pl" || v == "ru" || v == "ja" || v == "ko" ||
                 v == "zh-Hans" || v == "zh-Hant" {
                 s.game_language = v.clone()

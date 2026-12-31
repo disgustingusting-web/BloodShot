@@ -79,6 +79,11 @@ test "game settings text" {
         "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1920x1080\n"
     let expected_x = "quality_preset=2\nresolution=2\nupscaling=2\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=2\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\n"
     assert game_settings(series_x(), "1280x720") == expected_x
+    let shared = "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\n"
+    assert game_settings_with(series_s(), "1280x720", "pt-BR", "full", "fsr31", "on") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\ngame_language=pt-BR\nfps_counter=1\nfps_counter_load=1\ndlss=3\nframe_generation=2\n"
+    assert game_settings_with(series_s(), "1280x720", "de", "off", "fsr1", "off") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\ngame_language=de\nfps_counter=0\nfps_counter_load=0\ndlss=0\nframe_generation=0\n"
+    assert game_settings_with(series_s(), "1280x720", "", "fps", "", "") == "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1280x720\nfps_counter=1\nfps_counter_load=0\n"
+    assert game_settings(series_s(), "1280x720") == shared
 }
 
 test "forget game settings leaves the player's lines" {

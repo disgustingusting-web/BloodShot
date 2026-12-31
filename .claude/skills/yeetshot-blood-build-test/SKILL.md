@@ -68,8 +68,10 @@ powershell -ExecutionPolicy Bypass -File xbox\app\test\run.ps1
 2. **ABI tests** (`blood/yscore_abi/abi_tests.blood`): call exported functions directly as Blood functions.
    Check ABI version, struct init/reset, output-buffer 0 sentinel, invalid UTF-8, stale/double-free handle
    behavior, and state transitions.
-3. **C++ parity tests** (`xbox/app/test/blood_shadow_test.cpp`): keep the profile/cap/settings checks
-   (136-check self-test, 0 differences); for JSON/optimise/start/last-run compare Blood ABI results with the
+3. **C++ parity tests** (`xbox/app/test/blood_shadow_test.cpp`): keep the profile/cap/default game-settings
+   checks (136-check self-test, 0 differences; the ABI 2 game settings check covers the empty-option text, and
+   the four optional rows are covered by Blood unit tests for `game_settings_with`); for
+   JSON/optimise/start/last-run compare Blood ABI results with the
    C++ classes (`LastRun` now returns a `Before` struct, so compare its crash state, version and status with
    the Blood notice). The synced C++ `BuildProgress` is time-based (`line(s, now)`, `words(now)`) with a new
    words format, so the ABI 2 BuildProgress block checks its frozen contract only; the launcher does not
@@ -125,8 +127,8 @@ and `std.hot`.
 - Do not commit or push unless asked. Clean temporary test/dummy folders.
 - Report only what you saw: commands run, pass/fail counts, build/package result, and what could not be
   checked. Say clearly when a console/UWP run is still unverified.
-- Known benign warning in C++ headers: MSVC warns C4996 for `sscanf` in `optimise_progress.h`; it is
-  pre-existing, not caused by Blood changes.
+- Known benign warnings in C++ headers: MSVC warns C4996 for `sscanf` in `build_progress.h`, `last_run.h`
+  and `crash_report.h`, and `fopen` in `d3d_storetrial.h`; they are pre-existing, not caused by Blood changes.
 
 ## Current snapshot (2026-12-31)
 
@@ -136,11 +138,12 @@ and `std.hot`.
   updates to profiles, settings, last-run, JSON text). `test_app` passed all checks; `blood_shadow_test`
   passed all checks (136-check self-test, 0 differences) with the static-CRT `ys_core.dll` in a folder with
   no `vcruntime140.dll`.
-- Full launcher build with the Blood core and placeholder renderer passed; `ys_core.dll` is 473,088 bytes
-  (SHA-256 `70e8d3fccf584a4f52c69face07baaeb589c059eaecd5fa89c4cbdf1dac5cc85`); `package.ps1` accepted the
+- Full launcher build with the Blood core and placeholder renderer passed; `ys_core.dll` is 478,208 bytes
+  (SHA-256 `84b31722f82dc4fccda79f793144d7eb1ecc7a9ec00c09ea283003018bcbc976`); `package.ps1` accepted the
   11 required files in the 3.41 MB, 19-entry package, rejected a root `vcruntime140.dll`, and checks the
   extracted `ys_core.dll` with `uwp_gap.py --strict` (108 of 108 imports in `WindowsApp.lib`, 0 outside).
-- Shadow selftest covers profiles, renderer cap and game settings. Progress, JSON, start and `LastRun` ABI
-  calls are checked by `blood_shadow_test.cpp` on a PC; the launcher does not call them yet.
+- Shadow self-test covers profiles, renderer cap and the ABI 2 default game settings text. Progress, JSON,
+  start and `LastRun` ABI calls are checked by `blood_shadow_test.cpp` on a PC; the launcher does not call
+the progress exports yet.
 - The file-backed `LastRun` ABI and `std.sys.SystemFs` have not run in a UWP/console process; the static-CRT
   `ys_core.dll` has not yet been loaded inside a UWP package or on a Series S/X.

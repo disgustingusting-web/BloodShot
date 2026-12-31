@@ -138,8 +138,11 @@ When porting C++ launcher code, match its quirks instead of "fixing" them:
   notice (`crashed()` writes `crashed` and stops the run). `before_fitting(capacity)` removes the file only
   when the notice fits, so a too-small ABI buffer keeps the one-time notice for a later call.
 - Profiles and settings mirrors follow the synced `profiles.cpp`/`settings.cpp`: Series S uses
-  `resolution=3`, `sharpness=30`, and both profiles add `anisotropic_filtering=0`; settings default
-  `shadow_res` is 1024 and round-trip the game-language, overlay, upscaler and frame-generation lines.
+  `resolution=3`, `sharpness=30`, and both profiles add `anisotropic_filtering=0`; `game_settings_with`
+  mirrors the four optional rows (`fps_counter` pair, `dlss`, `frame_generation` 2/0), while ABI 2
+  `ys_game_settings` writes the empty-option text. Settings default `shadow_res` is 1024, round-trip the
+  game-language, overlay, upscaler and frame-generation lines, and an empty `game_language=` clears the
+  saved language.
 - The ABI 2 `BuildProgress` functions keep the old integer-percent words. The synced C++ `BuildProgress`
   is time-based and has a new words format; do not change the ABI output to match it without an ABI
   version bump and new exports for the time parameter.

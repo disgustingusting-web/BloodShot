@@ -65,11 +65,11 @@ doing Blood work.
 ## Synced upstream notes (base 28e9a3a1)
 
 - `profiles.blood` mirrors the synced `profiles.cpp`: Series S lines `resolution=3`, `sharpness=30`,
-  `anisotropic_filtering=0`, and Series X `anisotropic_filtering=0`. ABI 2 `ys_game_settings` still writes
-  only the default lines with `output_res`; the new optional `game_language`, `overlay`, `upscaler` and
-  `frame_generation` lines are not in ABI 2.
+  `anisotropic_filtering=0`, and Series X `anisotropic_filtering=0`. `game_settings_with` mirrors the
+  optional Game language, overlay (the two `fps_counter` keys), Upscaler (`dlss`) and Frame generation rows.
+  ABI 2 `ys_game_settings` still writes only the empty-option lines with `output_res`.
 - `settings.blood` mirrors the synced `settings.cpp`: new fields for game language, overlay, upscaler and
-  frame generation, and `shadow_res` default 1024.
+  frame generation, `shadow_res` default 1024, and an empty `game_language=` clears a saved language as in C++.
 - `last_run.blood` mirrors the synced 4-line file (`state`, `version`, `status`, `free_mb`); state `crashed`
   is a crash notice. ABI 2 has no `free_mb` input or `crashed` export yet.
 - The synced C++ `BuildProgress` is time-based (`line(s, now)`, `words(now)`) with a new words format. The

@@ -1,6 +1,8 @@
-// The Blood core in shadow on a PC: every ys_core.dll C ABI call must match the C++ launcher function it mirrors
-// (profiles, renderer memory cap, game settings text, build and optimise progress, the last run), using the DLL built
-// from blood/. Its progress and last-run sections follow xbox/app/test/test_app.cpp.
+// The Blood core in shadow on a PC: the ys_core.dll C ABI calls match the C++ launcher function they mirror
+// (profiles, renderer memory cap, the default empty-option game settings text, optimise progress, JSON text, build
+// start and the last run), using the DLL built from blood/. The synced C++ BuildProgress is time-based while ABI 2 is
+// frozen, so the build progress block checks the ABI 2 contract itself. Its last-run section follows
+// xbox/app/test/test_app.cpp.
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>

@@ -146,4 +146,6 @@ test "game language, overlay, upscaler and frame generation round-trip" {
     assert junk.game_language == "" && junk.overlay == "" && junk.upscaler == "" && junk.frame_generation == ""
     let more = parse_settings("game_language=zh-Hans\noverlay=off\nupscaler=fsr1\nframe_generation=off\n")
     assert more.game_language == "zh-Hans" && more.overlay == "off" && more.upscaler == "fsr1" && more.frame_generation == "off"
+    let cleared = parse_settings("game_language=pt-BR\ngame_language=\n")
+    assert cleared.game_language == ""
 }

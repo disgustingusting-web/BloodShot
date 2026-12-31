@@ -1,6 +1,8 @@
 // How far a build on the console is, from the lines longshot-builder writes with --output json
-// (builder/crates/build-core/src/report.rs): the bar and the words over it. Blood translation of
-// xbox/app/build_progress.h. The struct is @repr(C) so the launcher keeps one in its own state across C ABI calls.
+// (builder/crates/build-core/src/report.rs): the bar and the words over it. Blood implementation of the frozen ABI 2
+// build progress contract; the synced C++ xbox/app/build_progress.h is now time-based with another words format, so
+// these exports follow the older ABI contract and the launcher does not call them. The struct is @repr(C) so a
+// caller keeps one in its own state across C ABI calls.
 namespace yscore
 
 @repr(C)

@@ -27,7 +27,9 @@ places: `BuildProgress` is time-based and words(now) has another format; `LastRu
 line and has a `crashed` state, and `before()` returns a `Before` struct; `game_settings` has four optional
 lines. ABI 2 keeps the old signatures and meanings. `blood_shadow_test.cpp` checks the frozen progress
 exports against their own contract, compares LastRun state/version/status with `Before`, and still checks
-profiles, cap and default game settings (136 checks, 0 differences).
+profiles, cap and default game settings (136 checks, 0 differences). ABI 2 `ys_game_settings` covers the
+empty-option text only: `profiles.blood`'s `game_settings_with` mirrors the four optional rows and has
+Blood unit tests, but no ABI export uses it.
 
 ## Buffer, UTF-8 and error rules
 

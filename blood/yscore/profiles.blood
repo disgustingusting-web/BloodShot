@@ -257,10 +257,16 @@ pub fn profile_env(p: Profile, name: str) -> str {
     }
 }
 
-// The text of the game's settings/launcher.ini: the profile's lines and the Output resolution row. The newer optional
-// lines (game_language, overlay's fps_counter*, dlss from the Upscaler row, frame_generation) are not in ABI 2 and stay
-// unset, which is what the C++ game_settings() writes when its optional arguments are empty.
+// The text of the game's settings/launcher.ini: the profile's lines and the Output resolution row. This is the
+// empty-option case the frozen ABI 2 ys_game_settings export writes; the newer optional rows are written only by
+// game_settings_with, which mirrors the C++ game_settings() optional arguments.
 pub fn game_settings(p: Profile, output_res: str) -> str {
+    game_settings_with(p, output_res, "", "", "", "")
+}
+
+// game_settings plus the optional rows: Game language, the overlay's two fps_counter keys, dlss from the Upscaler row
+// and frame_generation (2 = Fixed, 2x). Same order and mapping as xbox/app/profiles.cpp; no line for an empty value.
+pub fn game_settings_with(p: Profile, output_res: str, game_language: str, overlay: str, upscaler: str, frame_generation: str) -> str {
     let out = ""
     if p.key == "series_s" {
         out.push("quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\nframe_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\n")
@@ -270,6 +276,34 @@ pub fn game_settings(p: Profile, output_res: str) -> str {
     out.push("output_res=")
     out.push(output_res)
     out.push("\n")
+    if !game_language.is_empty() {
+        out.push("game_language=")
+        out.push(game_language)
+        out.push("\n")
+    }
+    if !overlay.is_empty() {
+        if overlay == "off" {
+            out.push("fps_counter=0\nfps_counter_load=0\n")
+        } else if overlay == "full" {
+            out.push("fps_counter=1\nfps_counter_load=1\n")
+        } else {
+            out.push("fps_counter=1\nfps_counter_load=0\n")
+        }
+    }
+    if !upscaler.is_empty() {
+        if upscaler == "fsr31" {
+            out.push("dlss=3\n")
+        } else {
+            out.push("dlss=0\n")
+        }
+    }
+    if !frame_generation.is_empty() {
+        if frame_generation == "on" {
+            out.push("frame_generation=2\n")
+        } else {
+            out.push("frame_generation=0\n")
+        }
+    }
     out
 }
 
