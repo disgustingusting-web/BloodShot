@@ -10,8 +10,8 @@ BloodShot is an unofficial fork. It is not endorsed by Yeetbot159, the YeetShot 
 
 | Branch | What it holds | Base |
 | --- | --- | --- |
-| `xbox-series-5gb` | Exact mirror of upstream `xbox-series-5gb`; fast-forward only, with no fork commits | Upstream `xbox-series-5gb` (currently `392c5130`) |
-| `bloodshot` | Fork notes: this file and the fork notice in `README.md` | Upstream `xbox-series-5gb` `392c5130` |
+| `xbox-series-5gb` | Exact mirror of upstream `xbox-series-5gb`; fast-forward only, with no fork commits | Upstream `xbox-series-5gb` (kept in sync) |
+| `bloodshot` | Fork notes: this file and the fork notice in `README.md` | Upstream `xbox-series-5gb` plus the fork-notes commits |
 | `blood-rework` | The Blood 0.0.28 launcher core rework and its checks | Fork `xbox-series-5gb` `28e9a3a1` (upstream `09a66b72` plus the earlier `BLOODSHOT.md` commit) |
 
 ## What we worked on (Blood rework — `blood-rework` branch)
@@ -62,7 +62,7 @@ The Blood rework lives on the fork branch `blood-rework`, based on `28e9a3a1` (u
 
 - **Console UWP load test:** `ys_core.dll` (static CRT, `std.sys.SystemFs`, `std.hot`) has **not** yet been loaded inside a real UWP app on an Xbox Series S/X. The local `1.0.0.0` smoke package used `-NoTools`, a placeholder D3D12 renderer, and a self-signed cert.
 - **Series S next console test (#45 on a nightly newer than `v4.2.0.171`):** collect the Precompile `shared memory:` lines, green-cube timing, bright/opal/missing character checks, and bare-foliage visual check (RGTC1 64x64 BC4 volume lead from Test 13; BC4 block targets `7fbf7850` and the later fixes are not in `v4.2.0.171`).
-- **Future sync:** `xbox-series-5gb` mirrors upstream directly, so fast-forward it from `Yeetbot159/Yeetshot`; `bloodshot` holds this file and its README link on top of upstream `392c5130`; `blood-rework` is based on the older base `28e9a3a1` (upstream `09a66b72`), so bring newer upstream commits into it only when needed, re-run the PC checks, and keep ABI 2 frozen or bump its version when its exports change.
+- **Future sync:** `xbox-series-5gb` mirrors upstream directly, so fast-forward it from `Yeetbot159/Yeetshot`; `bloodshot` holds this file and its README notice on top of the current upstream tip; `blood-rework` is based on the older base `28e9a3a1` (upstream `09a66b72`), so bring newer upstream commits into it only when needed, re-run the PC checks, and keep ABI 2 frozen or bump its version when its exports change.
 
 ## Credit and license
 
