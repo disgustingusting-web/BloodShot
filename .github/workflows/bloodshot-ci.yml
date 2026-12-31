@@ -1,8 +1,8 @@
 name: BloodShot CI
 
 # The fork's own checks on every push to its branches, on pull requests and by hand: the Blood checks, the launcher tests
-# with the Blood shadow parity check, the static-CRT/UWP import gate for ys_core.dll, and an unsigned -NoTools test
-# package kept as an artifact. It needs no signing key and publishes no release.
+# with the Blood shadow parity check, the static-CRT/UWP import gate for ys_core.dll, an unsigned -NoTools test
+# package kept as an artifact, and the website install and production build. It needs no signing key and publishes no release.
 on:
   push:
     branches: [bloodshot, blood-rework]
@@ -120,3 +120,23 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        working-directory: website
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the website (production)
+        working-directory: website
+        run: npm run build
