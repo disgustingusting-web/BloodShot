@@ -1,37 +1,43 @@
 name: Update the website
 
+# Tells yeetshot.com (Yeetbot159/yeetshot-site) to read the releases and the README again.
+# Needs the secret SITE_UPDATE_KEY: a fine-grained token for yeetshot-site alone, with Actions: read and write.
 on:
+  # (a release made by the Xbox Release workflow starts no "release" event, so its end is what counts)
+  workflow_run:
+    workflows: ["Xbox Release"]
+    types: [completed]
+  release:
+    types: [published, edited, deleted]
+  # (each commit: the site counts them, and copies parts of the README)
   push:
     branches: [xbox-series-5gb]
-    paths:
-      - 'website/**'
-      - '.github/workflows/website.yml'
-      - 'xbox/tools/renderer_doc.py'
+  # (and now and then without one, for the download numbers)
   schedule:
-    - cron: '41 */2 * * *'
+    - cron: "41 */2 * * *"
   workflow_dispatch:
-  workflow_run:
-    workflows: [Xbox Release]
-    types: [completed]
 
+permissions: {}
+
+# (the site is Yeetbot159/yeetshot-site's: only upstream tells it to update. In a fork the job is skipped, so the
+# fork never asks the upstream website to publish and needs no SITE_UPDATE_KEY)
 jobs:
   tell:
-    # (bloodshot fork guard: only the upstream repository may ask the website to update)
     if: github.repository == 'Yeetbot159/Yeetshot' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      # (a repository without the secret is a fork: it skips the website update)
-      - name: Tell the website repository
-        env:
-          KEY: ${{ secrets.SITE_UPDATE_KEY }}
+      - name: Start the site's Publish workflow
+        shell: bash
         run: |
           if [ -z "$KEY" ]; then
-            echo "::warning title=Website update skipped::SITE_UPDATE_KEY is not set in this repository, so the website repository was not told to update."
+            echo "::warning::The secret SITE_UPDATE_KEY is not set, so the website was not told."
             exit 0
           fi
-          curl --fail-with-body -sS -X POST \
-            -H "Authorization: Bearer $KEY" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/repos/Yeetbot159/yeetshot-website/dispatches \
-            -d '{"event_type":"source-updated"}'
+          curl -sS --fail-with-body --retry 3 -X POST \
+            -H "Authorization: Bearer $KEY" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/Yeetbot159/yeetshot-site/actions/workflows/publish.yml/dispatches \
+            -d '{"ref":"main"}'
+          echo "The website is updating."
+        env:
+          KEY: ${{ secrets.SITE_UPDATE_KEY }}
