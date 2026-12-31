@@ -46,9 +46,11 @@ Ocarina of Time are trademarks of Nintendo.
 
 - **Upstream is YeetShot.** Releases, downloads, support, the website and the issue tracker belong to
   [Yeetbot159/Yeetshot](https://github.com/Yeetbot159/Yeetshot). This fork publishes no releases of its own.
-- **What is different here:** `xbox-series-5gb` mirrors upstream so it can fast-forward cleanly, and the `bloodshot`
-  branch holds the fork notes in [BLOODSHOT.md](BLOODSHOT.md). The `blood-rework` branch adds an experimental
-  **Blood 0.0.28 launcher core**; BLOODSHOT.md lists the changes, the PC test results and what is still unverified.
+- **What is different here:** `bloodshot` is the default branch. It holds the fork notes in [BLOODSHOT.md](BLOODSHOT.md),
+  the experimental **Blood 0.0.28 launcher core**, static-CRT packaging and BloodShot CI (Blood checks, launcher tests,
+  the static-CRT import gate and an unsigned test package artifact). `blood-rework` is the Blood work branch merged into
+  it, and `xbox-series-5gb` mirrors upstream so it can fast-forward cleanly. The fork's release and website workflows
+  skip outside `Yeetbot159/Yeetshot`, so this fork publishes no releases.
 - **Credit stays with the original projects.** YeetShot, Longshot and Hookshot remain the work of their authors and
   contributors; see [License](#license) and [Credits](#credits). The fork's own changes are under the same
   GPL-3.0-or-later license.
@@ -359,12 +361,14 @@ The recompiler, the Vulkan renderer, the mods and the in-game menu are Longshot'
 
 ### What BloodShot adds on top
 
-BloodShot keeps everything YeetShot and Longshot do. On the `blood-rework` branch it adds:
+BloodShot keeps everything YeetShot and Longshot do. On the `bloodshot` branch it adds:
 
 - the **Blood 0.0.28 launcher core** (`blood/`): portable launcher rules for profiles, settings, build and optimise
   progress, last run and logs, with Blood unit tests,
 - **`ys_core.dll`**: a thin C ABI with shadow parity against the C++ launcher, while the C++ path stays active,
-- **static-CRT packaging checks** for `ys_core.dll` and the UWP import gate in the package build.
+- **static-CRT packaging checks** for `ys_core.dll` and the UWP import gate in the package build,
+- **fork CI** (`bloodshot-ci.yml`): the Blood checks, launcher tests, the static-CRT import gate and an unsigned
+  `-NoTools` test package artifact.
 
 The Blood core is experimental and has not yet been loaded inside a UWP app on an Xbox. See [BLOODSHOT.md](BLOODSHOT.md).
 
