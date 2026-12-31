@@ -50,7 +50,8 @@ Ocarina of Time are trademarks of Nintendo.
   the experimental **Blood 0.0.28 launcher core**, static-CRT packaging and BloodShot CI (Blood checks, launcher tests,
   the static-CRT import gate and an unsigned test package artifact). `blood-rework` is the Blood work branch merged into
   it, and `xbox-series-5gb` mirrors upstream so it can fast-forward cleanly. The fork's release and website workflows
-  skip outside `Yeetbot159/Yeetshot`, so this fork publishes no releases.
+  skip outside `Yeetbot159/Yeetshot`, so this fork publishes no releases. The fork also tracks **Xbox Series S testing**;
+  start with the [Series S `ys_core.dll` load-test checklist](docs/user/series-s-ys-core-load-test.md).
 - **Credit stays with the original projects.** YeetShot, Longshot and Hookshot remain the work of their authors and
   contributors; see [License](#license) and [Credits](#credits). The fork's own changes are under the same
   GPL-3.0-or-later license.
