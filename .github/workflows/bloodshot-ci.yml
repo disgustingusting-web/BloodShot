@@ -1,0 +1,122 @@
+name: BloodShot CI
+
+# The fork's own checks on every push to its branches, on pull requests and by hand: the Blood checks, the launcher tests
+# with the Blood shadow parity check, the static-CRT/UWP import gate for ys_core.dll, and an unsigned -NoTools test
+# package kept as an artifact. It needs no signing key and publishes no release.
+on:
+  push:
+    branches: [bloodshot, blood-rework]
+  pull_request:
+    branches: [bloodshot, blood-rework]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloodshot-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+
+      # (the pinned Blood 0.0.28 compiler for blood/: sets BLOOD_BIN_DIR for the steps below)
+      - uses: ./.github/actions/blood-setup
+
+      - name: Run the Blood checks (check, lint, test)
+        shell: pwsh
+        run: |
+          $blood = Join-Path $env:BLOOD_BIN_DIR 'blood.exe'
+          Push-Location blood
+          try {
+            foreach ($command in 'check', 'lint', 'test') {
+              & $blood $command
+              if ($LASTEXITCODE) { throw "blood $command failed ($LASTEXITCODE)" }
+            }
+          } finally {
+            Pop-Location
+          }
+
+      # (test_app.exe with cl, then blood.ps1: the same Blood checks, the ys_core.dll build and the shadow parity test)
+      - name: Test the launcher's portable parts and the Blood shadow parity
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File xbox\app\test\run.ps1
+          if ($LASTEXITCODE) { throw "the launcher tests failed ($LASTEXITCODE)" }
+
+      # (llvm-mingw, CPM headers, DirectX-Headers and the generated shaders the D3D12 renderer builds from; also Python)
+      - uses: ./.github/actions/xbox-setup
+
+      # (static CRT: ys_core.dll imports only functions WindowsApp.lib has: no vcruntime140.dll or UCRT API-set import)
+      - name: Static-CRT import gate for ys_core.dll
+        shell: pwsh
+        run: |
+          python -I xbox\tools\uwp_gap.py --pe blood\build\ys_core.dll --strict
+          if ($LASTEXITCODE) { throw "ys_core.dll imports functions outside WindowsApp.lib: the static-CRT/UWP gate failed ($LASTEXITCODE)" }
+
+      - name: Fetch Intel's XeSS D3D12 and XeLL headers (MIT, not carried in the repository)
+        shell: pwsh
+        run: |
+          # (third_party/xess carries the Vulkan path's MIT headers only; the Direct3D 12 back end's d3d_xess.cpp and
+          # d3d_xell.cpp also include xess_d3d12.h and xell/*.h of the same pinned Intel commit)
+          $ErrorActionPreference = 'Stop'
+          $commit = 'de0fb9c1c510661c571164e1418ceca8101dab69'
+          $files = @(
+            @('inc/xess/xess_d3d12.h', 'e740a3fc97e3e42faf7b3cbf23d64c5484a297e70523fc44b98433d31774fb98'),
+            @('inc/xell/xell.h', 'd6d713a708b546a7189277923f28c9b7f746eb033f1ebc80ba76c9f57a93b398'),
+            @('inc/xell/xell_d3d12.h', 'd948779f3cd9f0e31652377346017b9feffea5d1a64346149c048b218e2bd84b')
+          )
+          foreach ($file in $files) {
+            $dst = Join-Path 'third_party\xess' $file[0].Replace('/', '\')
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Invoke-WebRequest "https://raw.githubusercontent.com/intel/xess/$commit/$($file[0])" -OutFile $dst `
+              -MaximumRetryCount 6 -RetryIntervalSec 10
+            $sha = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLower()
+            if ($sha -ne $file[1]) { throw "$($file[0]): sha256 $sha is not the pinned commit's" }
+          }
+
+      - name: Build the D3D12 renderer (longshot_d3d12.dll)
+        shell: pwsh
+        run: |
+          python -I gpu/d3d12/build.py --out renderer-d3d12
+          if ($LASTEXITCODE) { throw "the renderer did not build ($LASTEXITCODE)" }
+        env:
+          LONGSHOT_MINGW: ${{ env.TOOLS }}\llvm-mingw
+          RX_CPM: ${{ env.TOOLS }}\cpm
+          LONGSHOT_DIRECTX_HEADERS: ${{ env.TOOLS }}\directx-headers
+
+      # (the unsigned -NoTools test package: launcher, ys_core.dll, Blood notice and the D3D12 renderer, no tools; no
+      # signing key and no certificate: build.ps1 -Unsigned packs it with makeappx only)
+      - name: Build the unsigned -NoTools test package (Longshot.msix)
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File xbox\app\build.ps1 -RendererD3D12 renderer-d3d12\longshot_d3d12.dll -NoTools -Unsigned -Version "$env:PACKAGE_VERSION"
+          if ($LASTEXITCODE) { throw "the unsigned test package did not build ($LASTEXITCODE)" }
+        env:
+          PACKAGE_VERSION: 1.0.0.${{ github.run_number }}
+          LONGSHOT_MINGW: ${{ env.TOOLS }}\llvm-mingw
+          LONGSHOT_FFMPEG: ${{ env.TOOLS }}\ffmpeg
+          LONGSHOT_HEADERS: ${{ env.TOOLS }}\cpm
+
+      # (every required file, no app-local vcruntime140*.dll at the root, and the static-CRT/UWP import gate on the
+      # ys_core.dll inside the package)
+      - name: Check the package and the static-CRT import gate
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File xbox\app\test\package.ps1 -Msix xbox\out\Longshot.msix -D3D12 -NoTools -Version "$env:PACKAGE_VERSION"
+          if ($LASTEXITCODE) { throw "the package check failed ($LASTEXITCODE)" }
+        env:
+          PACKAGE_VERSION: 1.0.0.${{ github.run_number }}
+
+      - name: Keep the unsigned test package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
+        with:
+          name: BloodShot-xbox-test-unsigned
+          path: xbox/out/Longshot.msix
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
