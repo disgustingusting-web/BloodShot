@@ -11,8 +11,6 @@ import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
 
-import zstandard as zstd
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.normpath(os.path.join(HERE, "..", "model-optimise"))
 sys.path.insert(0, HERE)
@@ -20,9 +18,10 @@ sys.path.insert(0, MODEL_DIR)
 
 import bfres_model
 import optimise_model
+import zstandard as zstd   # (the console's is in this folder)
 from compress_extra_assets import parse_index, read_entry
 from hookymod.sarc import SarcArchive
-from hookymod.zs import ZstdDicts, dict_name_id, frame_info
+from hookymod.zs import ZstdDicts, dict_name_id, frame_info, is_zstd
 
 _NUP_PATH = None
 _KEEP_LODS = 1
@@ -37,7 +36,7 @@ def _load_dicts_from_nup(nup_path, entries):
         return dicts, {}
     with open(nup_path, "rb") as f:
         raw_zs = read_entry(f, de[1], de[2], de[3], de[4])
-    raw_pack = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=64 << 20)
+    raw_pack = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=64 << 20) if is_zstd(raw_zs) else raw_zs
     arc = SarcArchive.parse(raw_pack)
     raw_by_id = {}
     for ent in arc.entries:
@@ -67,13 +66,16 @@ def _work(item):
     rel, dst, offset, size, stored, zstd_flag = item
     try:
         raw_zs = read_entry(_FILE, offset, size, stored, zstd_flag)
-        did, _ = frame_info(raw_zs)
-        if did != 0:
-            if did not in _DICTS.by_id:
-                return ("skip_dict", rel, 0, 0, 0, 0)
-            dec = _DICTS.decompress(raw_zs, max_output_size=1 << 30)
+        if is_zstd(raw_zs):
+            did, _ = frame_info(raw_zs)
+            if did != 0:
+                if did not in _DICTS.by_id:
+                    return ("skip_dict", rel, 0, 0, 0, 0)
+                dec = _DICTS.decompress(raw_zs, max_output_size=1 << 30)
+            else:
+                dec = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=1 << 30)
         else:
-            dec = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=1 << 30)
+            did, dec = 0, raw_zs
         out_dec = optimise_model.optimise_bytes(dec, keep_lods=_KEEP_LODS, cell=0.0, identity=False)
         if len(out_dec) >= len(dec):
             return ("skip_same", rel, len(dec), len(dec), len(raw_zs), len(raw_zs))

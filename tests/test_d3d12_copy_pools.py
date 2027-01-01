@@ -127,6 +127,25 @@ int main() {
         wr(G, P, 5), s.collected(LO + P, LO + P + 1);
         CHECK(rd(C, P) == 5);
     }
+    {   // replacing a run while bases == cap: once the old run retires, the new copy regains its third copy (written and large)
+        for (int is_large = 0; is_large < 2; is_large++) {
+            const uint64_t len = is_large ? 100 * P : P;
+            CopyPools s(len);
+            std::vector<uint8_t> g(N), c1(N), c2(N);
+            s.add(LO, LO + N, g.data(), c1.data(), 1);
+            s.mark(LO, LO + len, 1);
+            CHECK(s.base_bytes() == len && s.shared(LO, LO + len));
+            s.add(LO, LO + N, g.data(), c2.data(), 2);
+            s.mark(LO, LO + len, 2);
+            CHECK(!s.shared(LO, LO + len));   // (old still holds the cap's bytes)
+            s.retired(2);
+            CHECK(s.base_bytes() == len && s.shared(LO, LO + len));   // (retired freed old: restored)
+            wr(c2, 0, 123);
+            s.retired(3);
+            if (is_large) s.step(len);
+            CHECK(rd(g, 0) == 123);
+        }
+    }
     {   // a copy over the end, then one over the middle, of another's range: what is left of that one stays in step
         CopyPools s(64 << 20);
         std::vector<uint8_t> g(N), c(N), e(N), m(N);
@@ -144,6 +163,18 @@ int main() {
         wr(g, 3 * P, 1), wr(g, 7 * P, 1), wr(g, 5 * P, 1), wr(g, 40 * P, 1);
         s.collected(LO, LO + 48 * P);
         CHECK(rd(c, 3 * P) == 8 && rd(c, 7 * P) == 10 && rd(m, P) == 1 && rd(e, 24 * P) == 1 && s.base_bytes() == 0);
+    }
+    {   // how much of a range holds nothing but zeros, by blocks of 64 KB, the last one shorter
+        std::vector<uint8_t> g(5 * 65536 + 100), c(g.size());
+        CHECK(zero_blocks(g.data(), g.size()) == g.size() && zero_blocks(g.data(), 1) == 1);
+        g[65536 - 1] = 1, g[2 * 65536] = 1, g[5 * 65536 + 50] = 1;
+        CHECK(zero_blocks(g.data(), g.size()) == 3 * 65536);
+        CopyPools s(64 << 20);
+        std::vector<uint8_t> h(2 * 65536), d(h.size());
+        h[7] = 1;
+        uint64_t empty = 0;
+        s.add(LO, LO + h.size(), h.data(), d.data(), 1, &empty);
+        CHECK(empty == 65536 && d[7] == 1);
     }
     {   // small and large ranges marked at every value, the pool copied again between: the new copy's words go back too
         CopyPools s(64 << 20);

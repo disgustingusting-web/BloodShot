@@ -67,6 +67,7 @@
 #include "profiles.h"
 #include "save_backup.h"
 #include "settings.h"
+#include "share_pipelines.h"
 #include "update.h"
 
 using namespace winrt;
@@ -197,10 +198,9 @@ private:
             if (show) notes.push_back(s);
             if (notes.size() > 14) notes.erase(notes.begin());
             about = about_locked();
-            if (romfs >= 0 && romfs < int(romfs_folders.size()) && !romfs_folders[romfs].drive_root.empty())
-                log = romfs_folders[romfs].drive_root / "Longshot" / "launcher.log";
-            else if (!local_folder.empty())
-                log = local_folder / "launcher.log";
+            const fs::path drive = romfs >= 0 && romfs < int(romfs_folders.size()) ? romfs_folders[romfs].drive_root : fs::path{};
+            const fs::path dir = lx::log_folder(drive, local_folder, tuning.log_storage);
+            if (!dir.empty()) log = dir / "launcher.log";
         }
         if (log.empty()) return;
         if (log.native().size() < 520) {
@@ -236,18 +236,19 @@ fs::path gpu_diary() { return lx::shader_cache_folder(local_folder) / "d3d12_gpu
 // A game that crashed: its report is saved, and the page shows the pop-up of it. now: it is still there, with no picture to come
 // copy_mb: what the console's copy of it took of the app's own storage, or 0
 void crash_shown(const std::string& version, const std::string& status, bool now, uint64_t copy_mb = 0) {
-    fs::path base, log;
+    fs::path log_dir, log;
     uint64_t allowed = 0;
     {
         std::lock_guard lk(S.m);
         allowed = S.memory_limit >> 20;
-        const bool drive = S.romfs >= 0 && S.romfs < int(S.romfs_folders.size());
-        if (drive) base = S.romfs_folders[S.romfs].drive_root.empty() ? S.romfs_folders[S.romfs].folder.root_path() : S.romfs_folders[S.romfs].drive_root;
-        if (S.tuning.build_storage == "internal" || !drive) base = local_folder;   // (as play(): the game's log is by its work folder)
+        fs::path drive;
+        if (S.romfs >= 0 && S.romfs < int(S.romfs_folders.size()))
+            drive = S.romfs_folders[S.romfs].drive_root.empty() ? S.romfs_folders[S.romfs].folder.root_path() : S.romfs_folders[S.romfs].drive_root;
+        log_dir = lx::log_folder(drive, local_folder, S.tuning.log_storage);
         log = S.file_now;
     }
     constexpr std::uintmax_t kGameLog = 256u << 10, kLauncherLog = 64u << 10;
-    const std::string game = lx::last_lines(base / "Longshot" / "longshot_log.txt", kGameLog), launcher = lx::last_lines(log, kLauncherLog);
+    const std::string game = lx::last_lines(log_dir / "longshot_log.txt", kGameLog), launcher = lx::last_lines(log, kLauncherLog);
     lx::CrashSaid said = lx::what_crashed(game, launcher);
     const std::vector<lx::LastMinute::Sample> memory = g_last_minute.read();
     if (!now) lx::judge_memory(said, memory, allowed), lx::judge_frozen(said, memory), lx::judge_copy(said, copy_mb);
@@ -255,8 +256,8 @@ void crash_shown(const std::string& version, const std::string& status, bool now
     std::tm at{};
     localtime_s(&at, &t);
     const std::string about = S.about(), gpu = lx::last_lines(gpu_diary(), 4096);
-    fs::path file = lx::save_crash_report(base / "Longshot" / "crash_reports", at, said, about, version, status, game, launcher, memory, gpu);
-    if (file.empty()) file = lx::save_crash_report(local_folder / "crash_reports", at, said, about, version, status, game, launcher, memory, gpu);
+    fs::path file = lx::save_crash_report(log_dir / "crash_reports", at, said, about, version, status, game, launcher, memory, gpu);
+    if (file.empty()) file = lx::save_crash_report(local_folder / "Longshot" / "crash_reports", at, said, about, version, status, game, launcher, memory, gpu);
     const std::string where = narrow(file.wstring());
     S.note("The game crashed (" + version + "). " + said.what + (where.empty() ? " The report could not be saved." : " The report: " + where));
     S.log("Its last status: " + status);
@@ -399,6 +400,8 @@ void keep_saves(const fs::path& drive) {
     }
 }
 
+void share_pipelines(bool pressed);
+
 // quiet: one the app makes by itself, for a drive plugged in later: said only when it finds something
 void scan_drives(const std::string& wanted_romfs, const std::string& wanted_exefs, bool quiet = false) {
     {
@@ -481,6 +484,7 @@ void scan_drives(const std::string& wanted_romfs, const std::string& wanted_exef
             if (end.crashed) crash_shown(run.version, run.status, false, end.copy_mb);
         }
         if (const std::string work = g_last_work.before(); !work.empty()) S.note(work);
+        share_pipelines(false);
     }
     save_settings();   // (persist the first scan's selection, so the folders show up on relaunch too)
 }
@@ -560,6 +564,11 @@ static DWORD run_python_tool(const fs::path& py_exe, const fs::path& script, con
     return exit_code;
 }
 
+// (what a build or Optimise ROMFS says of a copy the older texture tool made)
+constexpr const char* kOldCopy =
+    "This optimised ROMFS was made by a version before 4.3.1, which could leave wrong textures in files that hold several. "
+    "To mend it, choose the original folder in the ROMFS row, press Optimise ROMFS, then Build.";
+
 void run_romfs_optimise() {
     fs::path romfs_folder;
     bool no_romfs = false;
@@ -596,6 +605,7 @@ void run_romfs_optimise() {
         if (original.empty()) {
             S.note("This ROMFS is already optimised (a PC-made or earlier optimised copy): using it directly, no new copy. "
                    "For a new copy, choose the original folder in the ROMFS row first.");
+            if (lx::optimised_by_old_tool(romfs_folder)) S.note(kOldCopy);
             return;
         }
     }
@@ -884,6 +894,7 @@ void run_or_measure_build() {
     if (!romfs_folder.empty() && !exefs_folder.empty() && !builder.empty() && fs::exists(builder, ec)) {
         const uint64_t build_since = GetTickCount64();
         const lx::LastWork::Going going(g_last_work, lx::LastWork::What::build);
+        if (lx::optimised_by_old_tool(romfs_folder)) S.note(kOldCopy);
         S.note(std::string("Building from selected ROMFS and ExeFS on console in ") + p.name + " mode (" +
                std::to_string(p.compile_jobs) + " job(s))...");
         fs::path out = lx::game_out(base);
@@ -959,13 +970,18 @@ void run_or_measure_build() {
                            L"\" --out \"" + out.wstring() + L"\" --work \"" + work.wstring() +
                            L"\" --store \"" + store.wstring() +
                            L"\" --no-prepare-shaders --jobs " + std::to_wstring(p.compile_jobs) + L" --output json";
-        // (also write the build log to the ROMFS drive's Longshot\build.log: the work folder may be in the internal
-        // storage, where the log cannot be copied off the console)
-        if (!drive.empty()) {
+        // (write the build log to the chosen log storage: External = <drive>\Longshot\build.log, Internal = LocalState\Longshot\build.log)
+        std::string log_storage;
+        {
+            std::lock_guard lk(S.m);
+            log_storage = S.tuning.log_storage;
+        }
+        const fs::path log_dir = lx::log_folder(drive, local_folder, log_storage);
+        if (!log_dir.empty()) {
             std::error_code le;
-            fs::create_directories(drive / "Longshot", le);
+            fs::create_directories(log_dir, le);
             if (!le)
-                cmd += L" --log \"" + (drive / "Longshot" / "build.log").wstring() + L"\"";
+                cmd += L" --log \"" + (log_dir / "build.log").wstring() + L"\"";
         }
 
         // (a link that failed without the linker's own error, the objects not at fault, is retried once: the builder
@@ -1303,6 +1319,46 @@ void last_memory() {
     last_words(text);
 }
 
+// Last-resort Xbox UWP crash capture: SetUnhandledExceptionFilter is bypassed on consoles and pe_loader modules are invisible to
+// GetModuleHandleExA. Logs fatal hardware exceptions directly to launcher.log with no locks or heap allocations, leaving SEH intact.
+LONG CALLBACK launcher_crash_veh(EXCEPTION_POINTERS* info) {
+    if (!info || !info->ExceptionRecord || !info->ContextRecord || !S.file_now[0]) return EXCEPTION_CONTINUE_SEARCH;
+    const EXCEPTION_RECORD* rec = info->ExceptionRecord;
+    const DWORD code = rec->ExceptionCode;
+    if (code != 0xC0000005 && code != 0xC0000006 && code != 0xC000001D && code != 0xC0000094 && code != 0xC0000096 &&
+        code != 0xC00000FD && code != 0xC0000374 && code != 0xC0000409 && code != 0xC0000602 && code != 0x80000003)
+        return EXCEPTION_CONTINUE_SEARCH;
+    static std::atomic<int> seen{0};
+    if (seen.fetch_add(1, std::memory_order_relaxed) >= 16) return EXCEPTION_CONTINUE_SEARCH;
+    const uint64_t rip = info->ContextRecord->Rip;
+    const uint64_t rsp = info->ContextRecord->Rsp;
+    const char* op = "fault";
+    uint64_t target = 0;
+    if (code == 0xC0000005 && rec->NumberParameters >= 2) {
+        op = rec->ExceptionInformation[0] == 1 ? "write" : rec->ExceptionInformation[0] == 8 ? "exec" : "read";
+        target = rec->ExceptionInformation[1];
+    }
+    char mod[64] = "?";
+    size_t off = static_cast<size_t>(rip);
+    lx::modules::module_at(reinterpret_cast<const void*>(static_cast<uintptr_t>(rip)), mod, sizeof mod, &off);
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    char line[320];
+    const int n = snprintf(line, sizeof line,
+                           "%02u:%02u:%02u  CRASH: exception 0x%08lx (%s 0x%llx) at %s+0x%zx (tid %lu, rip 0x%llx rsp 0x%llx)\r\n",
+                           t.wHour, t.wMinute, t.wSecond, static_cast<unsigned long>(code), op,
+                           static_cast<unsigned long long>(target), mod, off, static_cast<unsigned long>(GetCurrentThreadId()),
+                           static_cast<unsigned long long>(rip), static_cast<unsigned long long>(rsp));
+    const HANDLE f = CreateFile2(S.file_now, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        DWORD wrote = 0;
+        if (n > 0) WriteFile(f, line, DWORD((std::min)(n, int(sizeof line) - 1)), &wrote, nullptr);
+        FlushFileBuffers(f);
+        CloseHandle(f);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 // One look at the app's memory, for the report of a crash. The MB in use
 uint64_t minute_sample() {
     const uint64_t used = console_memory() >> 20, round = g_window_round, at = GetTickCount64();
@@ -1449,6 +1505,9 @@ Settings renderer_settings(const GamePlace& at) {
         const fs::path cache = lx::shader_cache_folder(local_folder);
         fs::create_directories(cache, ec);
         put(L"RX_D3D12_CACHE_DIR", fs::is_directory(cache, ec) ? cache.c_str() : nullptr);
+        const fs::path share_dir = !at.drive.empty() ? at.drive / "Longshot" : local_folder;
+        fs::create_directories(share_dir, ec);
+        put(L"RX_D3D12_SHARE_DIR", fs::is_directory(share_dir, ec) ? share_dir.c_str() : nullptr);
         S.note("D3D12 <5 GB profile: " + tuning.output_res + ", " +
                (tuning.vram_budget_mb > 0 ? std::to_string(tuning.vram_budget_mb) + " MB" : std::string("Auto")) +
                " VRAM / " + std::to_string(tuning.tex_budget_mb) + " MB tex, RT " + std::to_string(tuning.max_rt_dim) +
@@ -1469,17 +1528,20 @@ void configure_modules() {
             OutputDebugStringA((s + "\n").c_str());
             S.note(s);
         };
-        {
-            std::lock_guard lk(S.m);
-            cfg.renderer = S.renderer;
-        }
         lx::modules::configure(cfg);
         lx::modules::add_virtual("dcomp.dll", lx::dcomp::lookup);
         lx::present::set_note([](const char* s) { S.note(s); });
         lx::dcomp::set_show(lx::present::set_game);
+        lx::modules::set_motors(lx::platform_motors);
         return true;
     }();
     (void)modules_ready;
+    lx::modules::Renderer renderer;
+    {
+        std::lock_guard lk(S.m);
+        renderer = S.renderer;
+    }
+    lx::modules::set_renderer(renderer);
 }
 
 // The game's module, loaded once: Precompile needs it too (the desktop functions the renderer imports are its stand-ins), and Play
@@ -1540,6 +1602,32 @@ void stop_prepare() {
         if (again) S.stopping = true, g_prepare_stop = true;
     }
     S.note(again ? "Stopping Precompile: what is being made is finished first..." : "Press A on Precompile once more to stop it. What is made is kept.");
+}
+
+// What play asked for on this console, as a file players attach to a comment (share_pipelines.h): written beside launcher.log at the app's
+// start and by the Share pipelines row, which says where it is. pressed: by the row
+void share_pipelines(bool pressed) {
+    static std::mutex one;
+    std::lock_guard lk(one);
+    fs::path folder = local_folder;
+    std::string from;
+    {
+        std::lock_guard l2(S.m);
+        if (S.romfs >= 0 && S.romfs < int(S.romfs_folders.size()) && !S.romfs_folders[S.romfs].drive_root.empty()) folder = S.romfs_folders[S.romfs].drive_root / "Longshot";
+        from = std::string("an ") + lx::model_name(S.model) + ", YeetShot " + S.version;
+    }
+    try {   // (whatever a drive does)
+        const lx::PipelinesToShare list = lx::pipelines_to_share(lx::shader_cache_folder(local_folder) / "longshot_d3d12_draws.bin", package_folder / lx::kSharedPipelines, from);
+        const fs::path file = folder / lx::kShareFile;
+        const bool written = lx::share_file_write(file, list);
+        if (pressed) return S.note(lx::share_said(list, written, narrow(file.wstring())));
+        if (list.asked)
+            S.log("Pipelines: the game asked for " + std::to_string(list.asked) + " on this console, " + std::to_string(list.fresh) + " of them not shared yet" +
+                  (written ? "." : ": " + narrow(file.wstring()) + " could not be written."));
+    } catch (const std::exception& e) {
+        S.log(std::string("Pipelines: no list to share: ") + e.what() + ".");
+        if (pressed) S.note("The list of pipelines could not be made: launcher.log says why.");
+    }
 }
 
 // The Precompile row: the renderer makes the game's shaders and slowest pipelines with no game running (gpu/d3d12/d3d_prepare_api.cpp), in
@@ -1669,7 +1757,8 @@ void play() {
     lx::modules::set_env(L"HOS_HANDHELD", L"0");
     lx::modules::set_env(L"HOS_SHADOW_RES", widen(std::to_string(tuning.shadow_res)).c_str());
     lx::modules::set_env(L"HOS_START_SLOT", tuning.skip_title ? L"0" : nullptr);
-    if (!tuning.skip_movies) lx::modules::set_env(L"HOS_SKIP_THREAD_NAMES", nullptr);
+    const std::wstring skipped = widen(lx::skipped_threads(tuning));
+    lx::modules::set_env(L"HOS_SKIP_THREAD_NAMES", skipped.empty() ? nullptr : skipped.c_str());
     configure_modules();
     pel_module* m = load_game(module);
     if (!m) return;
@@ -1680,7 +1769,9 @@ void play() {
         unload_game();
         return;
     }
-    const fs::path work = lx::work_folder(base);
+    const fs::path log_dir = lx::log_folder(drive, local_folder, tuning.log_storage);
+    fs::create_directories(log_dir, ec);
+    const fs::path work = log_dir.empty() ? lx::work_folder(base) : log_dir / "work";
     const fs::path game_folder = romfs_folder.parent_path();
     lx::platform_set_log([](const std::string& s) {
         if (s == "status: closed") return g_last_run.ended();
@@ -1756,8 +1847,8 @@ void play() {
 
 enum Tab { kTabPlay, kTabGraphics, kTabAdvanced, kTabs };
 enum PlayRow { kConsole, kMode, kRenderer, kRomfs, kExefs, kBuildStorage, kLanguage, kOverlay, kOptimise, kBuild, kUpdate, kPrecompile, kPlay, kPlayRows };
-enum GfxRow { kOutRes, kUpscaler, kFrameGen, kShadowRes, kRtPool, kMaxRtDim, kMaxVolDim, kMaxVolDepth, kVramBudget, kTexBudget, kHardLimit, kSkipTitle, kGfxRows };
-enum AdvRow { kSplitSparse, kReclaimZero, kSkipMovies, kVramLog, kResetDefaults, kAdvRows };
+enum GfxRow { kRecommended, kOutRes, kUpscaler, kFrameGen, kShadowRes, kRtPool, kMaxRtDim, kMaxVolDim, kMaxVolDepth, kVramBudget, kTexBudget, kHardLimit, kSkipTitle, kGfxRows };
+enum AdvRow { kSplitSparse, kReclaimZero, kSkipMovies, kVramLog, kLogStorage, kSharePipelines, kResetDefaults, kAdvRows };
 
 int tab_row_count(int tab) {
     return tab == kTabPlay ? kPlayRows : tab == kTabGraphics ? kGfxRows : kAdvRows;
@@ -2005,12 +2096,27 @@ private:
             std::lock_guard lk(S.m);
             lx::reset_tuning_defaults(S.tuning);
         }
+        set_again();
+        S.note("Settings reset to the <5 GB Series S defaults, and the game's graphics settings to the mode's at its next start.");
+    }
+
+    void recommend() {
+        std::string size;
+        {
+            std::lock_guard lk(S.m);
+            lx::recommend(S.tuning);
+            size = lx::scene_size(active_profile(S.mode, S.model, S.memory_limit), S.tuning.output_res);
+        }
+        set_again();
+        S.note("Recommended settings are on from the game's next start: the 3D at " + size + ", the picture at 1280x720.");
+    }
+
+    void set_again() {
         save_settings();
         // (the mode's settings over the game's own again at its next start; what the mode does not set, as the controls, stays)
         const fs::path game = game_settings_folder() / "settings.toml";
         const std::string text = read_file(game), less = lx::forget_game_settings(text);
         if (less.size() < text.size()) write_file(game, less);
-        S.note("Settings reset to the <5 GB Series S defaults, and the game's graphics settings to the mode's at its next start.");
     }
 
     void change(int dir) {
@@ -2077,6 +2183,7 @@ private:
                 case kTexBudget: cycle_choice<int>(S.tuning.tex_budget_mb, {64, 128, 256, 320, 512}, dir); break;
                 case kHardLimit: cycle_choice<int>(S.tuning.hard_limit_mb, {4600, 4800, 5000, 5024, 5120}, dir); break;
                 case kSkipTitle: S.tuning.skip_title = !S.tuning.skip_title; break;
+                default: return;
                 }
             } else if (tab_ == kTabAdvanced) {
                 switch (row_) {
@@ -2084,6 +2191,7 @@ private:
                 case kReclaimZero: S.tuning.reclaim_zero = !S.tuning.reclaim_zero; break;
                 case kSkipMovies: S.tuning.skip_movies = !S.tuning.skip_movies; break;
                 case kVramLog: S.tuning.vram_log = !S.tuning.vram_log; break;
+                case kLogStorage: S.tuning.log_storage = S.tuning.log_storage == "internal" ? "external" : "internal"; break;
                 default: return;
                 }
             }
@@ -2128,6 +2236,8 @@ private:
             if (row_ == kPlay) start_background(play);
             return;
         }
+        if (tab_ == kTabGraphics && row_ == kRecommended) return recommend();
+        if (tab_ == kTabAdvanced && row_ == kSharePipelines) return start_background([] { share_pipelines(true); });
         if (tab_ == kTabAdvanced && row_ == kResetDefaults) {
             reset_defaults();
             return;
@@ -2180,6 +2290,7 @@ private:
         const auto& t = S.tuning;
         if (tab_ == kTabGraphics) {
             return {
+                {"Recommended", "Press A for the best settings", false, false, false, true},
                 {"Output res", "<  " + t.output_res + "  >"},
                 {"Upscaler", std::string("<  ") + lx::upscaler_name(t.upscaler) + "  >"},
                 {"Frame generation", std::string("<  ") + lx::frame_generation_name(t.frame_generation) + "  >"},
@@ -2199,6 +2310,8 @@ private:
             {"Zero reclaim", t.reclaim_zero ? "ON" : "OFF", true, t.reclaim_zero},
             {"Rumble", t.skip_movies ? "OFF" : "ON", true, !t.skip_movies},
             {"VRAM log", t.vram_log ? "ON" : "OFF", true, t.vram_log},
+            {"Log storage", std::string("<  ") + (t.log_storage == "internal" ? "Internal" : "External (USB)") + "  >"},
+            {"Share pipelines", "Make the file to send", false, false, false, true},
             {"Reset defaults", "Restore <5 GB Series S profile", false, false, false, true},
         };
     }
@@ -2271,6 +2384,11 @@ private:
             }
         } else if (tab_ == kTabGraphics) {
             switch (row) {
+            case kRecommended:
+                return {"Recommended settings", "Sets everything that costs speed or memory to what runs best on this console: the 3D at " +
+                                                    lx::scene_size(active_profile(S.mode, S.model, S.memory_limit), "1280x720") +
+                                                    ", drawn up to 1280x720 by AMD FSR 1, and no frame generation. "
+                                                    "YeetShot starts with these. Your saves, folders, language, overlay and controls stay. It counts from the game's next start."};
             case kOutRes:
                 return {"Output resolution", "Sets HOS_OUTPUT_RES. 1280x720 is recommended for Xbox Series S (best FPS and "
                                              "lowest shared RAM + VRAM). Higher sizes use substantially more memory. The game always starts "
@@ -2331,6 +2449,14 @@ private:
             case kVramLog:
                 return {"VRAM census log", "When ON (RX_D3D12_VRAM_LOG=1), writes detailed render-target, pool, and heap "
                                            "breakdowns to the log for debugging."};
+            case kLogStorage:
+                return {"Log storage", "Where launcher.log, longshot_log.txt, build.log and crash reports are saved: "
+                                       "External (USB) = Longshot\\ on the ROMFS drive, Internal = Longshot\\ in the "
+                                       "app's local storage on the console's internal drive."};
+            case kSharePipelines:
+                return {"Share pipelines", std::string("Writes the pipelines your game asked for on this console into Longshot\\") + lx::kShareFile +
+                                               " on your drive. Attach that file to a comment at " + lx::kSharePage + ". The next nightly's Precompile then makes them "
+                                               "for every player before they play. It holds numbers only: nothing of the game, your saves or you."};
             case kResetDefaults:
                 return {"Reset tuning defaults", "Restores every Graphics and Advanced option to the verified <5 GB Xbox "
                                                  "Series S profile without changing your folders, Mode, or Renderer."};
@@ -2787,7 +2913,7 @@ private:
         const float left_x = margin, left_w = width_ * 0.58f;
         const float right_x = left_x + left_w + 24.0f * scale;
         const float right_w = width_ - margin - right_x;
-        const float content_y = 198.0f * scale, row_h = (tab_ == kTabPlay ? 43.0f : 48.0f) * scale, row_gap = 4.0f * scale;
+        const float content_y = 198.0f * scale, row_h = (tab_row_count(tab_) > 12 ? 43.0f : 48.0f) * scale, row_gap = 4.0f * scale;
         const float radius = 12.0f * scale;
         const float footer_h = 52.0f * scale;
         const float footer_y = height_ - margin - footer_h;
@@ -2981,7 +3107,7 @@ private:
     float width_ = 1920, height_ = 1080;
     float ui_ = 1.0f;   // (draw's scale: every size below is the 1080p figure times it)
     int tab_ = kTabPlay;
-    int tab_rows_[kTabs] = {kRomfs, 0, 0};
+    int tab_rows_[kTabs] = {kRomfs, kOutRes, 0};
     int row_ = kRomfs;
     winrt::Windows::System::Display::DisplayRequest display_{nullptr};   // (keep_awake)
     bool awake_ = false, display_held_ = false;
@@ -3008,6 +3134,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     d3d::ends::hooks = {last_words, nullptr, last_memory, [] { if (g_playing) game_crashed(); }};
     std::set_terminate(d3d::ends::nothing_caught);
     std::signal(SIGABRT, d3d::ends::aborted);
+    lx::modules::add_veh(0, reinterpret_cast<void*>(launcher_crash_veh));
     winrt::init_apartment();   // (CoreApplication refuses a main thread that is not in the multi-threaded apartment)
     CoreApplication::Run(make<App>());
     return 0;

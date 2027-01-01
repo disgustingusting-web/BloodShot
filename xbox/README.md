@@ -7,8 +7,9 @@
 This page is for people who work on the Xbox side: how it is put together, what was measured, and what is open. To install and play,
 read the [main README](../README.md) or the [install guide](../docs/user/xbox-install.md).
 
-Players have built the game on a Series S and a Series X, and reached the title screen, the menus, the opening movies and Kokiri Forest,
-where it stopped on 4.0.43 (issues 21 and 22). Nobody has reported the game played through. What is here:
+Players have built the game on a Series S and a Series X, and played Kokiri Forest and the Great Deku Tree on both; on a Series S some
+reached Hyrule Field. [Where it stands](../README.md#where-it-stands) has the state of each area. Nobody has reported the game played
+through. What is here:
 
 - **The app** (`xbox/app`), YeetShot on the console: it finds the game files on a USB drive, has a **Series S** and a **Series X** mode,
   builds the game on the console, and starts it with its sound, keyboard, clipboard and links. The releases carry the Direct3D 12
@@ -45,11 +46,13 @@ with the controller (D-pad, A):
 | Build storage | **External (USB)** = the ROMFS drive's `Longshot\game` / `Longshot\work` / `Longshot\cache`; **Internal** = the app's local storage (`LocalState\Longshot\...`) on the console's internal drive. Build writes the game folder, work folder and the builder's cache to the chosen storage |
 | Game language | **As set in the game** (nothing is written), or one of the game's 16 languages: `game_language=` in `launcher.ini`, from the next Play on |
 | Overlay | **As set in the game**, **Off**, **FPS**, or **FPS, CPU, GPU, RAM, VRAM**: `fps_counter=` and `fps_counter_load=` in `launcher.ini` (the mod `system/fps-counter`) |
+| Recommended (GRAPHICS) | Press A: every row that costs speed or memory goes to what runs best (the table below, AMD FSR 1, no frame generation), and the game takes the mode's settings again. A new install starts with them. Folders, mode, language, overlay, Rumble and Skip title stay |
 | Upscaler (GRAPHICS) | **As set in the game**, **AMD FSR 1** (`dlss=0`: the game's own row, which FSR 1 draws) or **AMD FSR 3.1** (`dlss=3`), which also uses the frames before: calmer edges and finer detail for about 40 MB and more GPU time. D3D12 only |
 | Frame generation (GRAPHICS) | **As set in the game**, **Off** (`frame_generation=0`) or **On** (`frame_generation=2`): AMD FSR 3.1 makes a frame between each two of the game's. Motion looks smoother; the game runs no faster and answers buttons a little later. About 65 MB more, and AMD FSR 3.1 is the upscaler with it. D3D12 only |
-| Optimise ROMFS | Makes a smaller copy of the selected ROMFS (`Longshot\game\romfs-optimised`) for the console's 5 GB, then selects it. A copy that was not finished is not offered, and the next run removes it |
+| Optimise ROMFS | Makes a smaller copy of the selected ROMFS (`Longshot\game\romfs-optimised`) for the console's 5 GB, then selects it. A copy that was not finished is not offered, and the next run removes it. A copy made before 4.3.1 can hold wrong textures: make it again from the original folder, then Build |
 | Build | Compiles from the selected folders on-console into the chosen Build storage; estimates the build when its tools are unavailable |
 | Precompile | Makes the game's shaders and pipelines before you play, with a bar and the time left ([how](../docs/d3d12.md#39-the-preparation)). The shaders stay in the app's `LocalState\cache` (up to about 3 GB) until an update changes them. The first time it tests whether your console can keep pipelines too (up to 1 GB more). If it can, it makes all it knows of once, and the ones made while you play are kept too. Press it again after you have played: it then also makes those of things like the ones you saw, for up to 30 minutes at a time. If not, it makes as many as fit in memory, those of the things you have seen in earlier sessions among them, and they last only until YeetShot closes, so press Play right after: the page says which. A twice stops it. D3D12 only |
+| Share pipelines (Advanced tab) | Writes the pipelines your game asked for into `Longshot\pipelines_to_share.txt`, to attach to a comment of [issue 60](https://github.com/Yeetbot159/Yeetshot/issues/60): the next nightly's Precompile makes them for everybody |
 | Play | Loads `longshot_game.dll` from the chosen Build storage and starts the game with the selected ROMFS. Pressed before Precompile, on a console that keeps no pipelines, it asks once whether to go on without it |
 
 The bar at the bottom of the screen shows how far the long waits are: the optimiser's steps, with the files or GB done, the
@@ -83,7 +86,7 @@ Microsoft documents as unsupported on Xbox. ([Xbox UWP limitations](https://lear
 | | Series S | Series X |
 | --- | --- | --- |
 | Quality preset | Minimum (`quality_preset=1`) | Low (`quality_preset=2`) |
-| Render resolution | 67 % (`resolution=3`), drawn up by AMD FSR 1 | 75 % (`resolution=2`) |
+| Render resolution | 50 % (`resolution=4`): 640x360 of 1280x720, drawn up by AMD FSR 1 | 75 % (`resolution=2`) |
 | Sharpness | 30 (`sharpness=30`, AMD RCAS) | the row's own |
 | Frame rate | 60 (`frame_rate_cap=0`) | 60 |
 | Anisotropic filtering | the game's own (`anisotropic_filtering=0`) | the game's own |

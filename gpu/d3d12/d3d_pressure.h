@@ -60,14 +60,34 @@ inline bool pressure_small(int level, uint64_t used_mb, uint64_t limit_mb, int l
 /// with the large ones was never seen (a player's first visit to Hyrule Field, 4.8 GB in use all the way: an owl with eyes and no
 /// body for its whole scene). From kStarved seconds on, `waited` without one, room is made for it (pressure_starved); after
 /// kHeldMost the room beside an endless one is no longer asked for, and with none beside it one begins if what most take still fits
-/// under what the console itself allows, 96 MB past the limit
-constexpr int kStarved = 3, kHeldMost = 20;
+/// under what the console itself allows, 96 MB past the limit. What it takes goes by its size: counted as 200 MB each, some 500 waited
+/// for forty minutes of a Series S's session at 4,933 to 4,949 MB in use, 13 MB short of the 4,920 where one may begin, and at 1,000
+/// the picture had most of its things missing. And after one that had to wait so long the next one waits kNextWaits seconds, for the
+/// memory to come back, not all of kHeldMost again: 500 of them would take three hours
+constexpr int kStarved = 3, kHeldMost = 20, kNextWaits = 2;
 constexpr uint64_t kPastLimitMb = 96, kLargeTakesMb = 200;
+/// The memory one of `bytes` of DXIL (0: not known) is given while it is made: 1 MB for each KB, and 80. An estimate, with room in it: two
+/// at once took 180 MB in a Series X's log. The log says what each took (jobs_tick)
+inline uint64_t pressure_takes(size_t bytes) {
+    if (!bytes) return kLargeTakesMb;
+    return (std::min)(kLargeTakesMb, 80 + (uint64_t)bytes / 1024);
+}
+/// The seconds waited that the next one begins with, when one begins after `waited` of them
+inline int pressure_waited_next(int waited) { return waited >= kHeldMost ? kHeldMost - kNextWaits : 0; }
 inline bool pressure_starved(int waited) { return waited >= kStarved; }
-inline bool pressure_holds(uint64_t used_mb, uint64_t limit_mb, int endless, int waited = 0) {
+inline bool pressure_holds(uint64_t used_mb, uint64_t limit_mb, int endless, int waited = 0, uint64_t takes_mb = kLargeTakesMb) {
     const bool long_enough = waited >= kHeldMost;
     if (pressure_level(used_mb + (endless > 0 && !long_enough ? 150 : 0), limit_mb) < 2) return false;
-    return endless > 0 || !long_enough || used_mb + kLargeTakesMb > limit_mb + kPastLimitMb;
+    return endless > 0 || !long_enough || used_mb + takes_mb > limit_mb + kPastLimitMb;
+}
+
+/// Whether another large pipeline may start beside `active_large` compiling or stuck (< 60 s) large ones. Large compute pipelines
+/// take 400 to 600 MB each in XBSC_XS.dll: at 3,857 MB on Series S (v4.4.0.197), a 3rd beside a stuck one and a 2nd spiked +1,260 MB
+/// in 9 s and crashed XBSC_XS.dll with write 0x0
+constexpr uint64_t kLargeBesideMb = 550;
+inline bool pressure_another_large(uint64_t used_mb, uint64_t limit_mb, int active_large) {
+    if (!limit_mb || active_large <= 0) return true;
+    return used_mb + kPastLimitMb + kLargeBesideMb * (uint64_t)(active_large + 1) <= limit_mb;
 }
 
 /// What the renderer's own copies and textures leave free under the limit while a pipeline is made, whose memory it cannot count
@@ -189,6 +209,22 @@ private:
         const uint64_t bytes = c.bytes.load(std::memory_order_relaxed);
         return bytes ? bytes + c.made.load(std::memory_order_relaxed) : 0;
     }
+};
+
+/// Whether pipelines made ahead that were slow to make go for a render target: not for a while after some went and the memory in use
+/// stayed as it was. 32 times eight of them went in one run on a Series S, 4,950 to 4,985 MB in use after each: what Precompile and
+/// the start had made was made again as it was drawn, seconds each (https://github.com/yeetbot159/yeetshot/issues/48). One thread at a time
+class GiveHelps {
+public:
+    static constexpr int64_t kWaitNs = 60'000'000'000;
+    static constexpr uint64_t kHelpsMb = 8;
+    bool may(int64_t now) const { return now >= until_; }
+    void gave(uint64_t before_mb, uint64_t after_mb, int64_t now) {
+        if (after_mb + kHelpsMb > before_mb) until_ = now + kWaitNs;
+    }
+
+private:
+    int64_t until_ = 0;
 };
 
 /// The ranges of memory [lo, hi) no copy could be made of for want of room, each tried again after a while, not at the next draw

@@ -79,6 +79,15 @@ void reset_tuning_defaults(AppSettings& s) {
     s.vram_log = d.vram_log;
 }
 
+void recommend(AppSettings& s) {
+    const bool title = s.skip_title, movies = s.skip_movies, log = s.vram_log;
+    reset_tuning_defaults(s);
+    s.skip_title = title, s.skip_movies = movies, s.vram_log = log;
+    s.upscaler = "fsr1", s.frame_generation = "off";
+}
+
+const char* skipped_threads(const AppSettings& s) { return s.skip_movies ? "VibrationThread" : ""; }
+
 AppSettings parse_settings(const std::string& ini) {
     AppSettings s;
     std::istringstream in(ini);
@@ -93,6 +102,10 @@ AppSettings parse_settings(const std::string& ini) {
         else if (line.rfind("build_storage=", 0) == 0) {
             const std::string v = line.substr(14);
             if (v == "internal" || v == "external") s.build_storage = v;
+        }
+        else if (line.rfind("log_storage=", 0) == 0) {
+            const std::string v = line.substr(12);
+            if (v == "internal" || v == "external") s.log_storage = v;
         }
         else if (line.rfind("game_language=", 0) == 0) {
             for (const Language& l : game_languages())
@@ -156,6 +169,7 @@ std::string format_settings(const AppSettings& s) {
     if (!s.upscaler.empty()) out += "upscaler=" + s.upscaler + "\n";
     if (!s.frame_generation.empty()) out += "frame_generation=" + s.frame_generation + "\n";
     if (s.build_storage != d.build_storage) out += "build_storage=" + s.build_storage + "\n";
+    if (s.log_storage != d.log_storage) out += "log_storage=" + s.log_storage + "\n";
     return out;
 }
 

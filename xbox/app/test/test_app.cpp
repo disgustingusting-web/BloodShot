@@ -51,6 +51,7 @@
 #include "../prepare_progress.h"
 #include "../profiles.h"
 #include "../save_backup.h"
+#include "../share_pipelines.h"
 #include "../settings.h"
 #include "../speakers.h"
 #include "../update.h"
@@ -159,6 +160,7 @@ static void test_save_backup() {
     write(save, "early");
     CHECK(lx::back_up_saves(local, backups, "2020-01-01 00-00-00", 3).made && fs::exists(backups / "2020-01-01 00-00-00"),
           "a copy made with the clock set back is not taken for the oldest and deleted");
+    CHECK(lx::save_detail::copies(backups).size() == 3, "and no more than are to stay");
     fs::remove_all(root);
 }
 
@@ -623,6 +625,10 @@ static void test_crash_report() {
     CHECK(lost.why == Why::driver && lost.line == "d3d12: device lost: the device was removed", "a driver that stopped comes before what it broke");
     CHECK(why("", "YeetShot ended itself. FATAL: abort()\n" + start).why == Why::unknown, "the crash of a game before is not this one's");
     CHECK(why("", start + "YeetShot ended itself. FATAL: abort()\n").why == Why::error, "the launcher's last words count");
+    const auto lcrash = why("", start + "23:12:58  CRASH: exception 0xc0000005 (read 0x0) at longshot_d3d12.dll+0x1234 (tid 9, rip 0x1 rsp 0x2)\n");
+    CHECK(lcrash.why == Why::error && lcrash.line.find("CRASH: exception 0xc0000005") != std::string::npos &&
+              lcrash.line.find("longshot_d3d12.dll+0x1234") != std::string::npos,
+          "a launcher VEH CRASH line counts for the current run");
     CHECK(why("[hos x] FATAL: " + std::string(900, 'a')).line.size() == 220, "a long line is cut");
 
     const fs::path dir = fs::temp_directory_path() / "longshot-crash-reports";
@@ -693,9 +699,44 @@ static void test_page_marks() {
           "a header cut short or broken: nothing is read past the end");
 }
 
+// The file of pipelines for other players: what play asked for and the package has not, and nothing but that and the console's name
+static void test_share_pipelines() {
+    namespace ds = d3d::drawshare;
+    const fs::path at = fs::temp_directory_path() / "longshot-share-test";
+    fs::remove_all(at);
+    fs::create_directories(at);
+    const fs::path noted = at / "draws.bin", shared = at / "shared.txt", file = at / lx::kShareFile;
+    lx::PipelinesToShare p = lx::pipelines_to_share(noted, shared, "an Xbox Series S");
+    CHECK(!p.asked && p.text.empty() && lx::share_file_write(file, p) && !fs::exists(file), "no game played: no file");
+    CHECK(lx::share_said(p, true, "x").find("play for a while") != std::string::npos, "and the row says why");
+    {
+        d3d::DrawStates d;
+        d.open(noted.string());
+        for (uint64_t i = 1; i <= 3000; i++) {
+            d3d::DrawState s;
+            s.program = i * 0x9E3779B97F4A7C15ull, s.code = i * 0x10001, s.seen[3] = uint32_t(i % 7), s.hidden[2] = uint32_t(i % 90), s.elements = 1, s.element[1] = uint32_t(i % 5);
+            d.add(s);
+        }
+    }
+    p = lx::pipelines_to_share(noted, shared, "an Xbox Series S");
+    CHECK(p.asked == 3000 && p.fresh == 3000 && lx::share_file_write(file, p) && lx::share_bytes_of(file) == p.text, "a file of 3,000");
+    CHECK(p.text.rfind("3000 pipelines of an Xbox Series S\nYSP1 3000 ", 0) == 0 && p.text.size() < 80000, "its first line says whose, and it is small");
+    std::vector<d3d::DrawState> all = ds::read_parts(p.text, 5000);
+    CHECK(all.size() == 3000 && all[2999].program == 3000 * 0x9E3779B97F4A7C15ull && all[2999].code == 3000 && all[2999].element[1] == 0, "each is in it, in play's order");
+    std::ofstream(shared, std::ios::binary) << "2990 pipelines of 2 players\n" << ds::part(all.data(), 2990);
+    p = lx::pipelines_to_share(noted, shared, "an Xbox Series S");
+    CHECK(p.asked == 3000 && p.fresh == 10 && lx::share_file_write(file, p) && lx::share_bytes_of(file) == p.text, "those of the package are left out");
+    CHECK(lx::share_said(p, true, "E:\\x.txt").find("10 pipelines are in E:\\x.txt. Attach that file") == 0, "the row says what to do with it");
+    std::ofstream(shared, std::ios::binary) << ds::part(all.data(), 3000);
+    p = lx::pipelines_to_share(noted, shared, "an Xbox Series S");
+    CHECK(p.asked == 3000 && p.text.empty() && lx::share_file_write(file, p) && !fs::exists(file), "all of them shared: no file");
+    fs::remove_all(at);
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (a check that ends the program is the last one named)
     test_gamepad_keys();
+    test_share_pipelines();
     test_held_keys();
     test_last_work();
     test_lost_picture();
@@ -980,7 +1021,7 @@ int main() {
                   memory("RX_D3D12_SPLIT_SPARSE_POOLS") == "1" && memory("RX_D3D12_RECLAIM_ZERO") == "1" &&
                   memory("RX_D3D12_VIEWS") == "131072" && memory("RX_D3D12_FB_PAYLOAD_MB") == "4" &&
                   memory("HOS_RT_POOL_MB").empty() && memory("HOS_RESOURCE_BUDGET_MB") == "1856" && memory("HOS_RESOURCE_ROOM_MB") == "4096" &&
-                  memory("HOS_SKIP_THREAD_NAMES") == "VibrationThread" && memory("HOS_DAV1D_THREADS") == "2" &&
+                  memory("HOS_SKIP_THREAD_NAMES").empty() && memory("HOS_DAV1D_THREADS") == "2" &&
                   memory("RX_D3D12_UPLOAD_MB") == "32" && memory("RX_D3D12_STORAGE_MB") == "8" &&
                   memory("RX_D3D12_BOUNCE_MB") == "16" && memory("RX_D3D12_VRAM_BUDGET_MB") == "0" &&
                   memory("RX_D3D12_HARD_LIMIT_MB") == "5024" &&
@@ -1018,7 +1059,7 @@ int main() {
 
     // (settings/launcher.ini, which the game reads over its own settings: longshot-game settings_now.rs tests that side of it)
     CHECK(lx::game_settings(lx::series_s(), "1920x1080") ==
-              "quality_preset=1\nresolution=3\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\n"
+              "quality_preset=1\nresolution=4\nupscaling=0\nsharpness=30\nframe_pacing=1\ngame_speed=1\nmemory_budget=1\n"
               "frame_rate_cap=0\nhandheld_profile=0\nanisotropic_filtering=0\noutput_res=1920x1080\n",
           "the game gets the mode's settings and the Output resolution row's");
     CHECK(lx::game_settings(lx::series_x(), "1280x720").find("quality_preset=2\n") == 0, "another mode, another preset");
@@ -1048,6 +1089,27 @@ int main() {
         CHECK(lx::game_languages().size() == 17 && std::string(lx::language_name("zh-Hans")) == "Chinese (Simplified)" &&
                   std::string(lx::language_name("")) == "As set in the game",
               "the game's 16 languages");
+    }
+    {   // (the Recommended row)
+        CHECK(lx::scene_size(lx::series_s(), "1280x720") == "640x360" && lx::scene_size(lx::series_x(), "1280x720") == "960x540" &&
+                  lx::scene_size(lx::series_s(), "1920x1080") == "960x540" && lx::scene_size(lx::series_s(), "") == "",
+              "the 3D's size, as the mode's share of the output");
+        lx::Profile two_thirds = lx::series_s(), its_own = two_thirds;
+        two_thirds.options = {{"resolution", "3"}}, its_own.options = {{"resolution", "0"}};
+        CHECK(lx::scene_size(two_thirds, "1280x720") == "854x480" && lx::scene_size(its_own, "1280x720").empty(), "two thirds, and the game's own choice");
+        lx::AppSettings s = lx::parse_settings("mode=series_x\nromfs=E:\\romfs\noutput_res=1920x1080\nshadow_res=2048\ntex_budget_mb=64\nupscaler=fsr31\n"
+                                               "frame_generation=on\ngame_language=de\noverlay=fps\nskip_title=1\nskip_movies=1\nvram_log=1\nbuild_storage=internal\n");
+        lx::recommend(s);
+        CHECK(s.output_res == "1280x720" && s.shadow_res == 1024 && s.tex_budget_mb == 512 && s.upscaler == "fsr1" && s.frame_generation == "off",
+              "Recommended sets what costs speed or memory");
+        CHECK(s.mode == lx::Mode::series_x && s.romfs == "E:\\romfs" && s.game_language == "de" && s.overlay == "fps" && s.skip_title &&
+                  s.skip_movies && s.vram_log && s.build_storage == "internal",
+              "and leaves the player's own choices");
+        lx::AppSettings fresh;   // (a new install: the same tuning, so nothing but the two rows' own words differs)
+        lx::AppSettings pressed;
+        lx::recommend(pressed);
+        pressed.upscaler.clear(), pressed.frame_generation.clear();
+        CHECK(lx::format_settings(fresh) == lx::format_settings(pressed), "a new install starts with the recommended settings");
     }
     CHECK(profile_env(lx::series_s(), "RX_VK_AUTO_PRESET") == "0" && profile_env(lx::series_x(), "RX_VK_AUTO_PRESET") == "0",
           "a first start's Auto does not take the mode's place");
@@ -1208,17 +1270,21 @@ int main() {
         custom.max_vol_depth = 64;
         custom.hard_limit_mb = 4800;
         custom.skip_title = true;
+        CHECK(std::string(lx::skipped_threads(custom)).empty(), "Rumble ON: every thread of the game's starts");
         custom.skip_movies = true;
+        CHECK(std::string(lx::skipped_threads(custom)) == "VibrationThread", "Rumble OFF: the vibration thread does not");
         custom.reclaim_zero = false;
         custom.split_sparse = false;
         custom.vram_log = true;
         custom.build_storage = "internal";
+        custom.log_storage = "internal";
         const lx::AppSettings parsed = lx::parse_settings(lx::format_settings(custom));
         CHECK(parsed.output_res == "1536x864" && parsed.shadow_res == 512 && parsed.rt_pool_mb == 768 &&
                   parsed.vram_budget_mb == 512 &&
                   parsed.tex_budget_mb == 32 && parsed.max_rt_dim == 1600 && parsed.max_vol_dim == 256 &&
                   parsed.max_vol_depth == 64 && parsed.hard_limit_mb == 4800 && parsed.skip_title && parsed.skip_movies &&
-                  !parsed.reclaim_zero && !parsed.split_sparse && parsed.vram_log && parsed.build_storage == "internal",
+                  !parsed.reclaim_zero && !parsed.split_sparse && parsed.vram_log && parsed.build_storage == "internal" &&
+                  parsed.log_storage == "internal",
               "launcher.ini round-trips all Graphics and Advanced tuning settings");
         lx::AppSettings reset = parsed;
         lx::reset_tuning_defaults(reset);
@@ -1226,8 +1292,13 @@ int main() {
                   reset.rt_pool_mb == 0 && reset.vram_budget_mb == 0 && reset.tex_budget_mb == 512 &&
                   reset.max_rt_dim == 1024 && reset.shadow_res == 1024 && reset.hard_limit_mb == 5024 &&
                   reset.max_vol_dim == 128 && reset.max_vol_depth == 0 && reset.reclaim_zero &&
-                  reset.split_sparse && !reset.skip_movies && !reset.vram_log && reset.build_storage == "internal",
+                  reset.split_sparse && !reset.skip_movies && !reset.vram_log && reset.build_storage == "internal" &&
+                  reset.log_storage == "internal",
               "reset_tuning_defaults restores the verified <5 GB Series S profile without losing mode/renderer");
+        CHECK(lx::log_folder("E:/", "Q:/LocalState", "external") == fs::path("E:/") / "Longshot" &&
+                  lx::log_folder("E:/", "Q:/LocalState", "internal") == fs::path("Q:/LocalState") / "Longshot" &&
+                  lx::log_folder({}, "Q:/LocalState", "external") == fs::path("Q:/LocalState") / "Longshot",
+              "log_folder picks external USB drive or internal LocalState, falling back to internal without a drive");
     }
 
     // (a console as fast per thread as the PC, one file at a time: the PC's 15 minutes times its 24 threads, scaled by
@@ -1281,6 +1352,10 @@ int main() {
         CHECK(lx::original_of(copy, {copy, drive / "games" / "copy2" / "romfs"}).empty(), "and is not guessed when it is not there");
         touch(table(copy), 290);
         CHECK(lx::original_of(copy, found).empty(), "a copy whose table is lowered needs nothing");
+        CHECK(lx::optimised_by_old_tool(copy) && !lx::optimised_by_old_tool(source), "a copy without the texture tool's mark is an old one, the original is none");
+        touch(copy / "YeetShot-mips.txt", 2);
+        CHECK(!lx::optimised_by_old_tool(copy), "and one with it is not");
+        fs::remove(copy / "YeetShot-mips.txt");
     }
     const auto exefs = lx::find_exefs_folders({drive, other_drive});
     bool oot_exefs = false, copy2_exefs = false, separate_exefs = false, installed_exefs = false;

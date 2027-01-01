@@ -368,6 +368,7 @@ struct Target {
 };
 DXGI_FORMAT dxgi_format(int nvn_format, bool* depth, bool* stencil);
 Target* target_for(const nvn_tex* t);   // the render target for a texture, made (cleared to 0) on first use; null: none
+Target* target_held(const nvn_tex* t);  // (replay_mu) the one that holds a texture's texels now, none made; null: none
 /// (replay_mu) A draw or a clear of the game's writes t: the present it first did kept (Target::first_present; the Vulkan back
 /// end's texture_rendered), and the presents counted as its last use and write (Target::used_present, written_present)
 void target_rendered(Target* t);
@@ -675,6 +676,14 @@ bool memory_watched();   // (the host has a write watch: the CPU's writes are se
 uint64_t storage_mapping(uint64_t gpu, uint64_t size);
 uint32_t vmap_generation();   // changes with every mapping of a virtual pool's pages (0: the host does not say)
 
+// ---- d3d_picture_watch.cpp: is the picture white, black or no number, and where on its way? ----
+/// (replay_mu, once the game's upscale is drawn) The scene it took and what came of it, in a frame to look at
+void picture_watch_scene(const nvn_tex& scene, const nvn_tex& upscaled);
+/// (replay_mu, a present, the lists open) What is shown: src's w x h texels at x, y
+void picture_watch_shown(Target* src, uint32_t x, uint32_t y, uint32_t w, uint32_t h);
+/// (replay_mu, a present, its lists sent: the GPU is past them at `value`) The looks that are done, told where something is wrong
+void picture_watch_present(int64_t number, uint64_t value);
+
 // ---- d3d_replay.cpp: the op stream, the fences, the queues' waits ----
 extern std::mutex replay_mu;   // submits, presents and CPU signals, one at a time (the Vulkan back end's sync_order_mu)
 void replay_start();           // its threads (start)
@@ -697,6 +706,7 @@ void present_anchor();         // (replay_mu) the counters' timestamps are scale
 int64_t draws_skipped();
 int64_t draws_recorded();   // (draws seen in the op stream, drawn or not: frame_info)
 int64_t dispatches_recorded();   // (dispatches recorded, not left out: the FPS counter's Dev line Dispatches)
+bool draw_share_export(const char* from, std::string* out_path, size_t* out_fresh);   // (Save my pipeline list in the menu)
 
 void submit(const uint64_t* handles, int n, uint64_t queue);
 uint64_t fence_now();
@@ -841,8 +851,8 @@ uint64_t roots_hash();
 struct Job;
 using JobRef = std::shared_ptr<Job>;
 /// Queued, oldest first, but the pipelines nothing waits for by what the picture misses most (job_asked); urgent: ahead of the others (a dispatch's pipeline). Run at once with no workers. program: whose pipeline
-/// it makes, for jobs_tick. small: a pipeline of kSmallPipe bytes at most, made beside the large ones near the memory's limit
-JobRef job_push(std::function<void()> run, bool urgent = false, uint64_t program = 0, bool small = false);
+/// it makes, for jobs_tick. small: a pipeline of kSmallPipe bytes at most, made beside the large ones near the memory's limit. bytes: its DXIL's (0: not known)
+JobRef job_push(std::function<void()> run, bool urgent = false, uint64_t program = 0, bool small = false, size_t bytes = 0);
 /// (d3d_stall.cpp, once a second) A worker whose job does not end (RX_D3D12_STUCK_S seconds; 0: never) is replaced by another
 void jobs_tick();
 /// The idle lane: run on a worker when no job is queued, two at a time at most, at the lowest priority; nothing waits for it.

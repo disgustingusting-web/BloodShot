@@ -20,6 +20,9 @@ GlobalMemoryStatusEx) and its Linux side (swap wording, sysinfo), on either host
 - renderer, renderer-not-limit, renderer-switch (issue 1280): hos_alloc_gave_up with no size, as the renderer's new_handler
   calls it through MkwVkHost out_of_memory after its own 5 s: the line, the notice and the fatal with no byte count; no notice
   with plenty of commit left; and HOS_TEST_ALLOC_REFUSE=renderer taken as the limit.
+- threads, threads-limit: the loops that start a thread and a fiber of the game's (host/hos_thread.c) wait at the limit as the
+  rest do (hos_memory_wait), whichever of Windows' memory errors says so, and end the game after 5 s of it; any other
+  error ends it at once. One refusal ended the game before, on a console with its memory full for some tenths of a second.
 
 And Linux's real thread_new and CreateThread (host/posix/win32_posix.c) cut out with tests/posix_thread_oom_test.c's
 refusing calloc: NULL and ERROR_NOT_ENOUGH_MEMORY, not a write through NULL, so no-thread is what Linux does.
@@ -43,7 +46,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("recovers", "limit", "commit-first", "not-limit", "overflow", "headless", "no-thread", "test-switch", "renderer",
-         "renderer-not-limit", "renderer-switch")
+         "renderer-not-limit", "renderer-switch", "threads", "threads-limit")
 
 
 def block(text, head):
@@ -70,8 +73,14 @@ def check_sites():
         body = block(nvn, head)
         if helper not in body or re.search(r"\b(malloc|calloc|realloc)\(", body):
             raise SystemExit("FAIL: %s allocates without %s" % (head, helper))
-    if nvn.count("hos_xmalloc(") != 3 or "hos_xmalloc(" not in block(nvn, "static void live_handle_add("):
-        raise SystemExit("FAIL: pool_get's two mallocs and live_handle_add's published table are not all hos_xmalloc")
+    # (what is allocated while the game draws: the list of its written pages, a recording's entry, a texture's copy, the maps. A few of
+    #  these had no check at all, and a refusal was a write through NULL)
+    checked = {"host/nvn_native.c": 0, "host/nvdrv.c": 0, "host/rx_backend.c": 2}   # (rx_backend.c's two can go without: they look)
+    for name, most in checked.items():
+        code = re.sub(r"/\*.*?\*/", "", (ROOT / name).read_text(encoding="utf-8"), flags=re.S)
+        raw = re.findall(r"[^\n]*[^\w](?:malloc|calloc|realloc)\([^\n]*", code)
+        if len(raw) != most:
+            raise SystemExit("FAIL: %s allocates %d times without the wait, not %d: %s" % (name, len(raw), most, raw[:3]))
     for head in ("static void cmd_reserve_rec(", "static uint8_t *flatten("):
         body = block(nvn, head)
         if "pool_get(" not in body or re.search(r"if \(!\w+\) die\(", body):
@@ -80,8 +89,39 @@ def check_sites():
     if leftover:
         raise SystemExit("FAIL: an allocation in nvn_native.c still dies on NULL: " + leftover[0])
     video = (ROOT / "host/nn_video.c").read_text(encoding="utf-8")
-    if "hos_fatal(NULL, \"video: out of memory" in video or video.count("hos_x") < 2:
-        raise SystemExit("FAIL: nn_video.c's decoder table and image pool do not use the helpers")
+    if "hos_fatal(NULL, \"video: out of memory" in video or video.count("hos_x") < 4:
+        raise SystemExit("FAIL: nn_video.c's decoder table, decoder and image pool do not use the helpers")
+    dec_init = block(video, "static void dec_init_sized(Ctx *c, enum AVCodecID id, const char *what, int w, int h) {")
+    if "hos_xcalloc(" not in dec_init or re.search(r"\b(?:malloc|calloc|realloc)\(", dec_init):
+        raise SystemExit("FAIL: dec_init_sized in host/nn_video.c allocates without hos_xcalloc")
+    for fn, clear_call, free_call in (
+        ("HLE(_ZN2nn5codec24FinalizeDecoderImagePool", "set_host(ARG(0), POOL_MAGIC, NULL);", "free(o)"),
+        ("static void dec_finalize(", "set_host(ARG(0), DEC_MAGIC, NULL);", "free(d);"),
+    ):
+        body = block(video, fn)
+        if body.index(clear_call) > body.index(free_call):
+            raise SystemExit("FAIL: %s frees before unregistering from host_objs" % fn)
+    # (the sync objects' own tables are not waited for: they grow under locks that every wake takes, those of the threads that
+    #  give memory back among them)
+    sync = (ROOT / "host/nn_os_sync.c").read_text(encoding="utf-8")
+    if "hos_xcalloc(" not in block(sync, "static void queue_init("):
+        raise SystemExit("FAIL: a message queue's buffer is not waited for")
+    for head in (
+        "static void insert_locked(",
+        "HLE(_ZN2nn2os19LinkMultiWaitHolder",
+        "HLE(_ZN2nn2os22MoveAllMultiWaitHolder",
+    ):
+        body = block(sync, head)
+        if 'hos_fatal(NULL, "os: out of memory' not in body:
+            raise SystemExit("FAIL: %s does not check allocation failure with hos_fatal" % head)
+        if "hos_x" in body:
+            raise SystemExit("FAIL: %s waits for memory while holding a sync lock" % head)
+    unlink = block(sync, "HLE(_ZN2nn2os21UnlinkMultiWaitHolder")
+    if unlink.index("AcquireSRWLockExclusive(&mw_lock);") > unlink.index("h->mw"):
+        raise SystemExit("FAIL: UnlinkMultiWaitHolder reads h->mw before acquiring mw_lock")
+    add_extra = block((ROOT / "host/nn_fs.c").read_text(encoding="utf-8"), "static void add_extra(")
+    if "hos_xrealloc(" not in add_extra or re.search(r"\b(malloc|calloc|realloc)\(", add_extra):
+        raise SystemExit("FAIL: add_extra in host/nn_fs.c reallocates without hos_xrealloc")
 
 
 def main():
@@ -94,6 +134,7 @@ def main():
         "static DWORD WINAPI oom_box(LPVOID unused)", "void hos_out_of_memory(int wait)",
         "static int alloc_refused(const char *what)", "static void *alloc_try(",
         "void hos_alloc_gave_up(size_t n, const char *what)",   # (issue 1280: before its caller, as hos.h declares it)
+        "int hos_memory_short(unsigned long error)", "void hos_memory_wait(int tries, size_t size, const char *what)",
         "void *hos_alloc_failed(int kind,", "void *hos_xmalloc(size_t size, const char *what)",
         "void *hos_xcalloc(size_t count, size_t size, const char *what)",
         "void *hos_xrealloc(void *old, size_t size, const char *what)")]
@@ -113,6 +154,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="host-alloc-wait-") as temporary:
         folder = Path(temporary)
         (folder / "host_alloc_wait.inc").write_text("\n".join(pieces) + "\n", encoding="utf-8")
+        threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
+        for name, head in (("thread_start.inc", "for (int tries = 0; !(t->handle = CreateThread("),
+                           ("fiber_start.inc", "for (int tries = 0; !(f->host = CreateFiberEx(")):
+            (folder / name).write_text(block(threads, head) + "\n", encoding="utf-8")
         (folder / "posix_thread_oom.inc").write_text("\n".join(posix) + "\n", encoding="utf-8")
         runs = []
         for side in ("windows", "linux"):

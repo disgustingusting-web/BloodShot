@@ -40,6 +40,7 @@
 #include "d3d_unwritten.h"
 #include "d3d_upscale.h"
 #include "d3d_draw_depths.h"
+#include "d3d_handle_table.h"
 #include "d3d_mesh_lists.h"
 #include "d3d_pipe_variety.h"
 #include "d3d_whys.h"
@@ -313,6 +314,7 @@ enum BatchEnd { kEndOther, kEndTargets, kEndFull, kEndPayload, kBatchEnds };
 int64_t st_batches = 0, st_batched = 0, st_batch_ends[kBatchEnds]{}, st_alone_writes = 0, st_alone_states = 0;
 std::atomic<int64_t> st_pending{0};   // (left out while their program or pipeline was made)
 int64_t st_colour_feedback = 0;   // (draws that sample a colour target at the level they write into it: rings_line's window)
+int64_t st_table_live = 0, st_table_all = 0;   // (handle tables' elements that are the game's, and all: d3d_handle_table.h)
 int64_t st_colour_copied = 0;     // (those that sampled a copy of it: RX_D3D12_FEEDBACK_COPY)
 
 /// (replay_mu) The switches HOS_AB may flip within a run (host/hos_ab.c, asked through host->ab_value), read
@@ -2994,13 +2996,14 @@ bool storage_view(const State& s, const Stage& st, const Shader::StorageBufferDe
 int64_t st_samps_memo = 0, st_samps_asked = 0;   // (replay_mu, RX_D3D12_MEMOS & 16: rings_line's window)
 /// (replay_mu, RX_D3D12_MEMOS & 16) A stage's last sampler table, a slot each by the stage, by what it was made of: what each
 /// sampler register took (its sampler id, or none, and whether its texture is a shadow's), the sampler registrations'
-/// generation, the heap's round, the Anisotropic filtering row's and the border mode (another stage's in the slot with the same is the same table). Half the market's draws bind the same textures as their stage's last, and making
+/// generation, the heap's round, the Anisotropic filtering row's, the upscaler's mip bias and the border mode (another stage's in the slot with the same is the same table). Half the market's draws bind the same textures as their stage's last, and making
 /// the table (each sampler's parameters looked up and described, the table hashed) took 3 % of the replay thread's time on
 /// the CPU there
 struct SampAsked {
     uint64_t gen = 0, round = 0;
     int border = 0;
     uint32_t aniso = 0, first = 0;
+    float bias = 0;
     std::vector<uint32_t> keys;
 };
 constexpr size_t kSampsAsked = 1024;
@@ -3009,8 +3012,9 @@ SampAsked samps_asked[kSampsAsked];
 /// when the Anisotropic filtering row's is added (0: a default sampler). Not for a texture that shows one level, as the game's own
 /// pictures it reads back: there the filter takes texels across an object's edge (gpu/vk/vk_draw.cpp sampler_make)
 uint32_t sampler_key(uint32_t h, bool depth, bool aniso) { return (h ? (h >> 20) << 3 | (aniso ? 4u : 0u) | 2u : 0u) | (depth ? 1u : 0u); }
-/// The sampler descriptions of the keys (sampler_key's); aniso: the row's, so many times (settings_anisotropy)
-void samplers_of(const std::vector<uint32_t>& keys, uint32_t aniso, std::vector<D3D12_SAMPLER_DESC>& samps) {
+/// The sampler descriptions of the keys (sampler_key's); aniso: the row's, so many times (settings_anisotropy); bias: what the upscaler
+/// adds to the mip bias of the game's world materials, those it biases below 0 (upscale_lod_bias)
+void samplers_of(const std::vector<uint32_t>& keys, uint32_t aniso, float bias, std::vector<D3D12_SAMPLER_DESC>& samps) {
     samps.assign(keys.size(), default_sampler());
     for (size_t r = 0; r < keys.size(); r++) {
         const uint32_t k = keys[r];
@@ -3019,6 +3023,7 @@ void samplers_of(const std::vector<uint32_t>& keys, uint32_t aniso, std::vector<
         // (a shadow texture's sampler compares: D3D12 takes the comparison from the sampler, the default's too)
         if (k & 2 && sampler_of((int)(k >> 3), &sp)) {
             sampler_desc(sp, depth, k & 4 && !sp.reduction ? aniso : 0, &samps[r]);   // (a min / max sampler stays the game's)
+            if (sp.lod_bias < 0.0f) samps[r].MipLODBias = std::max(samps[r].MipLODBias + bias, D3D12_MIP_LOD_BIAS_MIN);
         } else if (depth) {
             samps[r].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
             samps[r].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
@@ -3028,7 +3033,7 @@ void samplers_of(const std::vector<uint32_t>& keys, uint32_t aniso, std::vector<
 
 /// A stage's sampler table for its sampler registers' keys (sampler_key's; samps: the thread's to describe them in): the
 /// stage's last when nothing it was made under moved (RX_D3D12_MEMOS & 16), else sampler_table's
-uint32_t stage_samplers(const Stage& st, const std::vector<uint32_t>& keys, uint32_t aniso,
+uint32_t stage_samplers(const Stage& st, const std::vector<uint32_t>& keys, uint32_t aniso, float bias,
                         std::vector<D3D12_SAMPLER_DESC>& samps) {
     const bool memo = memos_now.load(std::memory_order_relaxed) & 16;
     SampAsked* a = memo ? &samps_asked[((uintptr_t)&st * 0x9E3779B97F4A7C15ull) >> 54] : nullptr;
@@ -3037,12 +3042,12 @@ uint32_t stage_samplers(const Stage& st, const std::vector<uint32_t>& keys, uint
     const int border = border_mode();
     if (a) st_samps_asked++;
     if (a && !a->keys.empty() && a->gen == gen && a->round == samplers.resets && a->border == border &&
-        a->aniso == aniso && a->keys == keys)
+        a->aniso == aniso && a->bias == bias && a->keys == keys)
         return st_samps_memo++, a->first;
-    samplers_of(keys, aniso, samps);
+    samplers_of(keys, aniso, bias, samps);
     const uint32_t first = sampler_table(samps.data(), (uint32_t)samps.size());
     // (the heap's round after the table: a full heap moved it, and the table is the next heap's)
-    if (a) a->gen = gen, a->round = samplers.resets, a->border = border, a->aniso = aniso, a->first = first, a->keys = keys;
+    if (a) a->gen = gen, a->round = samplers.resets, a->border = border, a->aniso = aniso, a->bias = bias, a->first = first, a->keys = keys;
     return first;
 }
 
@@ -3086,24 +3091,37 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
     thread_local std::vector<uint32_t> skeys;
     skeys.assign(t->n[kSampler], 0);
     const uint32_t aniso = settings_anisotropy();
+    const float bias = upscale_lod_bias(temporal_drawing());
+    static const bool table_whole = getenv("RX_VK_HANDLE_TABLE_COUNT") && !env_on("RX_VK_HANDLE_TABLE_COUNT");
+    thread_local std::vector<uint32_t> table;
     for (size_t i = 0; i < info.texture_descriptors.size() && i < st.tex_reg.size(); i++) {
         const uint16_t reg = st.tex_reg[i];
         if (reg == Stage::kNoReg) continue;
         const auto& d = info.texture_descriptors[i];
+        const bool is_table = d.handle_program != ~0U && d.count > 1;
+        if (is_table) {
+            table.resize(d.count);
+            st_table_live += table_handles(
+                info, d.handle_program, d.count, table.data(), table_whole,
+                [&](uint32_t index, uint32_t offset) { return stage_cbuf_word(s, st, index, offset); },
+                [](uint64_t at, void* out, size_t n) { ub_read(at, out, n); });
+            st_table_all += d.count;
+        }
         if (dlog && reg + d.count > t->n[kSrv]) {   // (registers past the table's: not bound)
             char b[96];
             snprintf(b, sizeof b, " t%zu: registers %u+%u past the table's %u;", i, (unsigned)reg, d.count, t->n[kSrv]);
             *dlog += b;
         }
         for (uint32_t k = 0; k < d.count && reg + k < t->n[kSrv]; k++) {
-            const uint32_t h = d.handle_is_pointer_word ? 0 : handle_of(s, st, d, k);
+            const bool pointer = st.nvn_stage == 1 ? handle_is_storage_pointer(info, d, k) : d.handle_is_pointer_word;
+            const uint32_t h = is_table ? table[k] : pointer ? 0 : handle_of(s, st, d, k);
             const D3D12_CPU_DESCRIPTOR_HANDLE at = view_at(srv0 + reg + k);
             if (dlog) {   // (which descriptor, which register; and why none is bound when none is)
                 char b[120];
                 int n = snprintf(b, sizeof b, " t%zu.%u r%u", i, k, (unsigned)(reg + k));
                 if (!h)
                     snprintf(b + n, sizeof b - n, " %s c%u+%#x;",
-                             d.handle_is_pointer_word ? "a pointer word, no texture:" : "handle 0 at", d.cbuf_index,
+                             pointer ? "a pointer word, no texture:" : "handle 0 at", d.cbuf_index,
                              d.cbuf_offset + (k << d.size_shift));
                 *dlog += b;
             }
@@ -3115,7 +3133,7 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
             if (reg + k >= skeys.size()) continue;
             skeys[reg + k] = sampler_key(h, d.is_depth, aniso && several);
             if (dlog) {   // (its sampler: address modes, border colour)
-                samplers_of(skeys, aniso, samps);
+                samplers_of(skeys, aniso, bias, samps);
                 const D3D12_SAMPLER_DESC& sd = samps[reg + k];
                 char b[128];
                 snprintf(b, sizeof b, " s%u filter %#x address %d/%d/%d border (%g %g %g %g);", (unsigned)(reg + k), (unsigned)sd.Filter,
@@ -3187,7 +3205,7 @@ bool stage_tables(const State& s, const Stage& st, Tables* t) {
             null_uav(view_at(slot), D3D12_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32_TYPELESS, true);
         }
     }
-    if (!skeys.empty()) t->samplers = stage_samplers(st, skeys, aniso, samps);
+    if (!skeys.empty()) t->samplers = stage_samplers(st, skeys, aniso, bias, samps);
     return true;
 }
 
@@ -3658,7 +3676,13 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
         bool stored = false;
         const bool there = device_there();
         draw_note(pkey, d);   // (for the next Precompile)
-        (void)memory_there(kPipelineBytes, 5000);   // (a wait at the memory limit: the driver does not outlive a refusal either)
+        if (!pipeline_memory(pe->bytes)) {   // (no room left for the driver's compiler: it writes null and closes the app)
+            static std::atomic<int> told{0};
+            if (told++ < 16)
+                logf("d3d12: draws: program %016llx's pipeline skipped: no %zu MB free for the driver's compiler",
+                     (unsigned long long)pkey, pipeline_bytes(pe->bytes) >> 20);
+            return;
+        }
         const HRESULT hr = make_pipeline(d, pe->pso, &stored);
         const int64_t ns = work_clock() - t0;
         if (SUCCEEDED(hr)) name_object(pe->pso.get(), "program %016llx", (unsigned long long)pkey);
@@ -3689,7 +3713,7 @@ Pipe* graphics_pipeline_keyed(const std::vector<Stage>& sv, uint64_t pkey, const
                 debug_messages();
             }
         }
-    }, false, pkey, pe->bytes <= kSmallPipe);
+    }, false, pkey, pe->bytes <= kSmallPipe, pe->bytes);
     pipelines.emplace(key, std::move(made));
     return pe;
 }
@@ -3745,7 +3769,13 @@ std::unique_ptr<Pipe> compute_pipe_make(const Stage& st, ID3D12RootSignature* ro
         const int64_t t0 = work_clock();
         bool stored = false;
         const bool there = device_there();
-        (void)memory_there(kPipelineBytes, 5000);   // (a wait at the memory limit: the driver does not outlive a refusal either)
+        if (!pipeline_memory(pe->bytes)) {   // (no room left for the driver's compiler: it writes null and closes the app)
+            static std::atomic<int> told{0};
+            if (told++ < 16)
+                logf("d3d12: dispatches: program %016llx (NVN stage %d) pipeline skipped: no %zu MB free for the driver's compiler",
+                     (unsigned long long)key, nvn_stage, pipeline_bytes(pe->bytes) >> 20);
+            return;
+        }
         const HRESULT hr = make_pipeline(d, pe->pso, &stored);
         const int64_t ns = work_clock() - t0;
         work_add(stored ? kWorkStored : kWorkCompute, ns);
@@ -3773,7 +3803,7 @@ std::unique_ptr<Pipe> compute_pipe_make(const Stage& st, ID3D12RootSignature* ro
                 debug_messages();
             }
         }
-    }, urgent, key, pe->bytes <= kSmallPipe);
+    }, urgent, key, pe->bytes <= kSmallPipe, pe->bytes);
     return made;
 }
 
@@ -3885,7 +3915,7 @@ MadeAhead stage_ahead(const Program& p, const Stage& st) {
 JobRef pipeline_ahead(std::shared_ptr<const Program> p, const Stage& st, const std::function<void(MadeAhead)>& made) {
     if (!stage_makes(*p, st)) return nullptr;
     const uint64_t key = p->key;
-    return job_push([p = std::move(p), &st, made] { made(stage_ahead(*p, st)); }, false, key, st.dxil.size() <= kSmallPipe);
+    return job_push([p = std::move(p), &st, made] { made(stage_ahead(*p, st)); }, false, key, st.dxil.size() <= kSmallPipe, st.dxil.size());
 }
 
 namespace {
@@ -4795,6 +4825,11 @@ std::string rings_line() {
         s += b;
         st_colour_feedback = 0;
     }
+    if (st_table_all) {
+        snprintf(b, sizeof b, "; handle tables: %lld of %lld elements are the game's", (long long)st_table_live, (long long)st_table_all);
+        s += b;
+        st_table_live = st_table_all = 0;
+    }
     if (st_colour_copied) {
         snprintf(b, sizeof b, "; draws that sample a copy of the colour target they write %lld", (long long)st_colour_copied);
         s += b;
@@ -5112,7 +5147,7 @@ MadeAhead draw_ahead(const Program& p, const std::vector<Stage>& stages, D3D12_G
     const Waiting why("the driver makes, for Precompile, the pipeline of program", p.key);
     const bool there = device_there();
     const int64_t t0 = work_clock();
-    (void)memory_there(kPipelineBytes, 5000);
+    if (!pipeline_memory(d.VS.BytecodeLength + d.PS.BytecodeLength)) return MadeAhead::kRefused;
     bias_shared(d.RasterizerState);   // (one noted by an earlier version, too)
     *key = pipe_key(d);
     const MadeAhead a = pipestore_on() && pipestore_draws() ? pipestore_make(*key, d) : warm_make(*key, d);
@@ -6109,6 +6144,7 @@ bool upscale_stub(const State& s) {
     const nvn_view* const out_view = out.has_view ? &out.v : nullptr;
     if (gameplay && temporal_on && temporal_upscale(s.prog.serial, in.t, in_view, out.t, out_view)) {
         sharpen_upscale(out.t, out_view);
+        picture_watch_scene(in.t, out.t);
         framegen_scene(out.t);
         return true;
     }
@@ -6119,6 +6155,7 @@ bool upscale_stub(const State& s) {
         diag_dispatch("the edge-following upscale for program", s.prog.serial);
         if (easu_upscale(in.t, in_view, out.t, out_view)) {
             sharpen_upscale(out.t, out_view);
+            picture_watch_scene(in.t, out.t);
             if (framegen_still()) framegen_scene(out.t);
             if (mkwvk::upscale_route::wanted_fast() && mkwvk::upscale_route::wanted()) {
                 namespace ur = mkwvk::upscale_route;
@@ -6199,7 +6236,7 @@ bool upscale_stub(const State& s) {
         logf("d3d12: a compute pass that does not run here (program %llu, an upscale network) is %s: %ux%u to %ux%u",
              (unsigned long long)s.prog.serial, stub.name, in.t.d.width, in.t.d.height, w, h);
     }
-    if (gameplay) sharpen_upscale(out.t, out_view);
+    if (gameplay) sharpen_upscale(out.t, out_view), picture_watch_scene(in.t, out.t);
     return true;
 }
 }  // namespace

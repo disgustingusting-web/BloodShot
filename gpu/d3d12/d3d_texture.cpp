@@ -483,6 +483,15 @@ uint32_t res_layers(const D3D12_RESOURCE_DESC& rd) {
 
 }  // namespace
 
+Target* target_held(const nvn_tex* t) {
+    if (!t || !t->gpu) return nullptr;
+    bool depth, stencil;
+    if (t->d.format != NVN_FORMAT_RGB9E5F) return target_sampled(t, family(dxgi_format(t->d.format, &depth, &stencil)));
+    nvn_tex kept = *t;   // (what a shader stored as RGB9E5: texture_uav)
+    kept.d.format = NVN_FORMAT_R11G11B10F;
+    return target_sampled(&kept, family(DXGI_FORMAT_R11G11B10_FLOAT));
+}
+
 // RX_D3D12_DUMP_TARGETS=<folder>: the render targets and storage images the draw log's frame used (drawn into, cleared,
 // sampled, stored to or copied), each one's first level as the frame left it, written to the folder as DDS files
 // (<present>_<address>_<width>x<height>x<layers>_<DXGI format>.dds) once the GPU is done: what each pass made, to look at
@@ -1799,6 +1808,11 @@ bool storage_all_zero(uint64_t gpu, uint64_t size);
 
 /// A texture's resource made (null: none; logged). whole: at its own size, though its storage is all zero (a copy's side)
 Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slot, bool whole = false) {
+    // (one there was no room for is tried again after a while, not at each draw that samples it: some 1,600 tries a picture, each with
+    // the driver asked for its size, in a Series S's log at 7 fps, https://github.com/yeetbot159/yeetshot/issues/59)
+    static NoRoom no_room;   // (replay_mu)
+    const uint64_t storage_end = t->gpu + std::max<uint64_t>(t->L.size, 1);
+    if (no_room.waits(t->gpu, storage_end, work_clock())) return slot.reset(), nullptr;
     slot = std::make_unique<Tex>();
     Tex* x = slot.get();
     x->d = t->d, x->L = t->L, x->gpu = t->gpu, x->f = f;
@@ -1868,19 +1882,21 @@ Tex* tex_make(const nvn_tex* t, const SampleFormat& f, std::unique_ptr<Tex>& slo
     } else {
         const uint64_t takes = allocation_of(rd).SizeInBytes;
         if (takes != ~0ull && !memory_room(takes, "a sampled texture")) {
+            no_room.refused(t->gpu, storage_end, work_clock());
             slot.reset();   // (nothing kept of it: asked for again, it is tried again)
             return nullptr;
         }
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        if (!device_ok(dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                        IID_PPV_ARGS(x->res.put())),
-                       "CreateCommittedResource (a sampled texture)")) {
+        const HRESULT hr = dev.dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                            IID_PPV_ARGS(x->res.put()));
+        if (!device_ok(hr, "CreateCommittedResource (a sampled texture)")) {
             static int logged;
             if (logged++ < 32)
                 logf("d3d12: (that texture: NVN format %#x as DXGI %d, target %d, %ux%ux%u, %u levels)", t->d.format, (int)f.res,
                      target, w, h, rd.DepthOrArraySize, levels);
             st_refused++;
+            if (hr == E_OUTOFMEMORY) no_room.refused(t->gpu, storage_end, work_clock()), slot.reset();
             return nullptr;
         }
         const D3D12_RESOURCE_ALLOCATION_INFO ai = allocation_of(rd);
@@ -3080,7 +3096,8 @@ void targets_dead(uint64_t now, uint64_t done, const uint64_t signaled_at[64]) {
         for (const auto& x : at) all.push_back(x.get()), widest = std::max(widest, x->size);
     std::sort(all.begin(), all.end(), [](const Target* a, const Target* b) { return a->gpu < b->gpu; });
     for (Target* y : all) {
-        if (y->levels != 1 || target_slices(y->d) != 1 || !y->size || y->used_present >= now) continue;
+        if (!y->size || y->used_present >= now) continue;
+        const bool single = y->levels == 1 && target_slices(y->d) == 1;
         // (the timeline's value at the present after its last use; one older than the 64 kept: the oldest kept, later still)
         const uint64_t need = now - y->used_present < 63 ? signaled_at[(y->used_present + 1) % 64] : signaled_at[(now - 62) % 64];
         if (done < need) continue;
@@ -3094,8 +3111,8 @@ void targets_dead(uint64_t now, uint64_t done, const uint64_t signaled_at[64]) {
             const Target* x = *j;
             if (x == y || x->written_present <= y->used_present) continue;
             if (x->gpu == lo) {
-                over = long_unused;
-            } else {
+                over = long_unused && (single || x->size >= y->size);
+            } else if (single) {
                 shifted.add(x->gpu, x->gpu + x->size, x->written_present);
                 over = shifted.an_eighth();
             }
@@ -3173,6 +3190,7 @@ void console_count() {
     if (uint64_t (*const ask)() = console_bytes.load(std::memory_order_acquire)) memory.count(MemoryCount::kConsole, ask);
 }
 void own_count() { memory.count(MemoryCount::kOwn, private_commit_bytes); }
+std::atomic<bool> own_wanted{false};                      // (memory_room: hard_limit_level's thread counts at once)
 
 /// The heaps' memory that was freed and is kept for the next allocation, given back to the system: a shader's conversion frees
 /// tens of MB that way, which count against the limit still. The process's every heap (HeapOptimizeResources; Windows 8.1)
@@ -3251,7 +3269,7 @@ int hard_limit_level(uint64_t* out_priv_mb = nullptr) {
                              (unsigned long long)(private_commit_bytes() >> 20));
                     said = true;
                 }
-                for (int ms = pressure_count_ms(mb, hard_limit_mb()); ms > 0; ms -= 100) {
+                for (int ms = pressure_count_ms(mb, hard_limit_mb()); ms > 0 && !own_wanted.exchange(false, std::memory_order_relaxed); ms -= 100) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
                     console_count();
                 }
@@ -3276,7 +3294,7 @@ bool memory_there(size_t bytes, int ms) {
     if (there()) return true;
     static std::atomic<int> told{0};
     if (told++ < 16)
-        logf("d3d12: the system has no %zu MB left for a shader, %llu MB in use: waited for up to %.0f s", bytes >> 20,
+        logf("d3d12: the system has no %zu MB left for a shader, %llu MB in use: waited for up to %.1f s", bytes >> 20,
              (unsigned long long)(private_commit_bytes() >> 20), ms / 1000.0);
     heaps_give_back();
     for (; ms > 0; ms -= kRefusedMs) {
@@ -3284,6 +3302,13 @@ bool memory_there(size_t bytes, int ms) {
         if (there()) return true;
     }
     return false;
+}
+
+bool pipeline_memory(size_t dxil) {
+    static PipelineWaits waits;
+    const bool there = memory_there(pipeline_bytes(dxil), waits.next());
+    waits.ended(there);
+    return there;
 }
 
 int memory_level() { return hard_limit_level(); }
@@ -3310,8 +3335,15 @@ bool memory_room(uint64_t bytes, const char* what, bool target) {
         pool_trim(0);   // (the resources kept for the next targets first)
         static int64_t own_at = 0, console_at = 0;
         const int64_t now = work_clock();
-        if (!own_at || now - own_at > 250'000'000) own_at = now, own_count();   // (some 50 ms: not for each)
         if (!console_at || now - console_at > 5'000'000) console_at = now, console_count();
+        // (the process's own takes some 50 ms. Counted here every 250 ms, that was a sixth of the replay's time for as long as something
+        // found no room, and changed nothing: the console's count is the larger, https://github.com/yeetbot159/yeetshot/issues/59. Here
+        // only where the console does not say; else its thread counts, when that count, with what was made since, is all in the way)
+        if (const uint64_t says = memory.of(MemoryCount::kConsole); !says) {
+            if (!own_at || now - own_at > 250'000'000) own_at = now, own_count();
+        } else if (says + bytes <= limit && !memory.fits(bytes, limit)) {
+            own_wanted.store(true, std::memory_order_relaxed);
+        }
         // (the picture before pipelines nothing draws with: 109 targets were refused in a Series S's log at 4,930 MB, where the slow ones
         // made ahead went only at 5,024, https://github.com/yeetbot159/yeetshot/issues/39. A few at a time: some took minutes to make)
         for (int i = 0; target && i < 2 && !memory.fits(bytes, limit) && warm_give(); i++) {}
@@ -3387,7 +3419,7 @@ void textures_frame(int64_t present) {
         signaled_at[p % 64] = dev.signaled;
     recorded = tex_now;
     const int hlevel = hard_limit_level();
-    pool_trim(hlevel >= 2 ? 0 : pool_most());   // (the pooled resources kept kPoolPresents let go; near the limit, all of them)
+    pool_trim(hlevel >= 2 ? 0 : hlevel == 1 ? std::min<uint64_t>(pool_most(), 16ull << 20) : pool_most());   // (the pooled resources kept kPoolPresents let go; near the limit, fewer or none)
     tex_heaps_trim();         // (the placed textures' ranges the GPU is past back, the empty heaps but one let go)
     if (dev.fence) targets_dead(tex_now, dev.fence->GetCompletedValue(), signaled_at);
     static Ref<IDXGIAdapter3> a3;
@@ -3615,6 +3647,7 @@ void targets_pressure(int64_t present) {
     const uint64_t cap_mb = (uint64_t)std::max(0, env_int("RX_D3D12_VRAM_BUDGET_MB", 0));
     const uint64_t stale_idle_presents = hlevel >= 3 ? 120 : (hlevel == 2 ? 180 : (hlevel == 1 ? 300 : (cap_mb > 0 ? 600 : 0)));
     const uint64_t soft = released_soft(hlevel);   // (the console, some 400 MB before its limit: these alone, however much video memory there is)
+    const uint64_t console_idle = released_console(memory_limit_mb(), hlevel);
     static std::vector<Target*> gone;
     gone.clear();
     for (const auto& [addr, at] : targets)
@@ -3622,6 +3655,10 @@ void targets_pressure(int64_t present) {
             if (x->released_present >= 0 && x->used_present <= (uint64_t)x->released_present) finalized++, finalized_bytes += x->bytes;
             const bool fin_idle = released_idle(x->released_present, x->used_present, now);
             if (soft && fin_idle && now >= (uint64_t)x->released_present + soft && !target_bound(x.get())) {
+                gone.push_back(x.get());
+                continue;
+            }
+            if (console_idle && fin_idle && now >= (uint64_t)x->released_present + console_idle && !target_bound(x.get())) {
                 gone.push_back(x.get());
                 continue;
             }

@@ -160,7 +160,7 @@ preset.
 | | Text speed | Normal, 2x, 4x, Instant (the sages' last words on the white screen keep the game's pace, for their voice) | Normal |
 | | Text size | Original, 110%, 125%, 150%, 175% (dialogue, the fairy companion's hints and signs) | Original |
 | | Skip title screen | Off, On (after a restart) | Off |
-| | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](saves.md)) | 6 |
+| | Autosaves to keep | 1 to 40: how many autosaves are kept before the oldest is replaced; manual saves have no limit (after a restart; [Saves](updates-and-saves.md#profiles-and-the-saves-page)) | 6 |
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
@@ -484,7 +484,8 @@ holds workarounds to try when a helper asks you to, and its **FPS counter** rows
 - **Touchpad opens Map and Pause** (off): the left half of a DualSense or DualShock 4 touchpad presses Minus, the right
   half Plus, and the touchpad no longer opens the menu.
 - **Lift weak rumble** makes faint vibration easier to feel, and **Xbox direct rumble** (off) mixes the game's vibration
-  straight onto an Xbox pad's four motors.
+  straight onto an Xbox pad's four motors. On an Xbox console that row is what uses the triggers' motors: with it off
+  the game's vibration plays on the two in the grips, and **Lift weak rumble** does nothing.
 - **Motion** (a page on the Controls tab): the gyroscope aims where the game uses motion, with Switch Pro controllers,
   pads in Switch mode, DualSense and DualShock 4. With Steam Input on, also the Steam Controller (2026), the DualSense
   (and Edge) and the Steam Deck's own controls (Windows, Linux and SteamOS), whose motion Longshot reads beside Steam:

@@ -15,6 +15,8 @@
 // Portable: no WinRT, every system function past GetModuleHandleW / GetProcAddress looked up at run time, so the PC test
 // (xbox/app/test) drives it with Dozen on a desktop GPU.
 #pragma once
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <utility>
@@ -83,7 +85,6 @@ inline std::vector<std::pair<std::string, std::string>> renderer_memory_env(Rend
         //  conversation/camera at 2560x1440, and an explicit 512 MB would be too small at 4K)
         // (three layers of 4-byte depth: 12 MB, and 9 more than at 512, whose shadows were blocks)
         {"HOS_SHADOW_RES", "1024"},
-        {"HOS_SKIP_THREAD_NAMES", "VibrationThread"},
         {"HOS_DAV1D_THREADS", "2"},
         {"RX_D3D12_LEAN_MEMORY", "1"},
         {"RX_D3D12_KEEP_RETIRED", "0"},
@@ -180,6 +181,8 @@ struct Config {
     Renderer renderer = Renderer::vulkan_dozen;       // which renderer the module set uses
 };
 void configure(const Config& c);
+// The Renderer row as it is now: it can change after a Play that did not start
+void set_renderer(Renderer r);
 
 // A DLL the app answers itself: GetProcAddress on it, and imports from it, ask lookup
 using Lookup = void* (*)(const char* name);
@@ -187,6 +190,11 @@ void add_virtual(const char* dll, Lookup lookup);
 
 // The game module's stand-ins for the desktop's functions (its longshot_uwp_win32 export)
 void set_win32(Lookup lookup);
+
+// What turns all four motors of the controller in a slot (left grip, right grip, left trigger, right trigger; 0 to 65535): the
+// game finds it as LongshotSetMotors in xinput1_4.dll. None set: not there, and the game uses XInputSetState
+using Motors = void (*)(uint32_t user, uint16_t left, uint16_t right, uint16_t left_trigger, uint16_t right_trigger);
+void set_motors(Motors motors);
 
 // A setting for the game and its renderer, which read the environment (value nullptr: taken out). Before load(): both read some
 // of them once
@@ -200,6 +208,11 @@ void* load_library(const char* name);
 /// One of these modules that is loaded, for proc_address; null: it is not. Windows' own GetModuleHandle knows none of them
 void* loaded(const char* name);
 void* proc_address(void* module, const char* name);
+
+// Lock-free, allocation-free lookup of a faulting address's module name and offset (for the launcher's crash VEH)
+bool module_at(const void* addr, char* name_out, size_t name_len, size_t* offset_out);
+// Runtime-resolved AddVectoredExceptionHandler (WindowsApp.lib does not export it for /APPCONTAINER links)
+void* add_veh(unsigned long first, void* handler);
 
 // What a name given to LoadLibrary opens here, for the log and the test: "pel <path>", "virtual", "system", "package"
 std::string where(const char* name);

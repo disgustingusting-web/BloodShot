@@ -54,11 +54,12 @@ uint64_t process_memory_mb();
 uint64_t memory_limit_mb();
 int jobs_running();
 bool jobs_starved();
-JobRef job_push(std::function<void()> run, bool urgent = false, uint64_t program = 0, bool small = false);
+JobRef job_push(std::function<void()> run, bool urgent = false, uint64_t program = 0, bool small = false, size_t bytes = 0);
 void jobs_tick();
 void job_push_idle(std::function<void()> run);
 void job_wait(const JobRef& j);
 bool job_wait_most(const JobRef& j, int seconds, bool small = false);
+bool job_wait_for(const JobRef& j, int ms);
 inline void* thread_handle() { return GetCurrentThread(); }
 bool job_done(const JobRef& j);
 bool job_held(const JobRef& j);
@@ -77,7 +78,8 @@ PROGRAM = r"""
 using namespace d3d;
 std::atomic<int> level{0}, now_running{0}, most{0}, done{0};
 int d3d::memory_level() { return level; }
-uint64_t d3d::process_memory_mb() { return level == 0 ? 2000 : level == 1 ? 4700 : level == 2 ? 4900 : 5024; }
+std::atomic<uint64_t> in_use{0};   // (not 0: this many MB, whatever the level)
+uint64_t d3d::process_memory_mb() { return in_use ? in_use.load() : level == 0 ? 2000 : level == 1 ? 4700 : level == 2 ? 4900 : 5024; }
 uint64_t d3d::memory_limit_mb() { return 5024; }
 std::atomic<uint64_t> endless{0}, ended{0}, blamed{0};
 void d3d::endless_add(uint64_t key, const char* how) { (std::string(how).find("memory") != std::string::npos ? blamed : endless) += key; }
@@ -387,12 +389,45 @@ int main() {
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     CHECK(jobs_starved() && job_held(owl) && !job_done(owl));
     jobs_tick();
-    CHECK(job_wait_most(owl, 8) && !jobs_starved());
-    const JobRef next_large = job_push(work, true, 17);   // (the next waits its own time)
+    CHECK(job_wait_most(owl, 8));
+    // (a Series S had 498 waiting for forty minutes, at 4,933 to 4,949 MB: 200 MB counted for each, whatever its size, and 20 s more for
+    // each next one. Now each by its size, and the next two seconds after the one before)
+    in_use = 4940;
+    std::vector<JobRef> many;
+    for (int i = 0; i < 3; i++) many.push_back(job_push(work, false, 20 + i, false, 82 * 1024));
+    const JobRef largest = job_push(work, false, 17, false, 140 * 1024);
+    CHECK(job_held(many[0]) && job_held(largest));
+    const auto made = [&] { return std::count_if(many.begin(), many.end(), [](const JobRef& j) { return job_done(j); }); };
+    for (int s = 0; s < 8 && made() < 3; s++) {   // (seconds: a tick each, and time for what may begin to)
+        jobs_tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        CHECK(made() <= (s + 1) / 2);
+    }
+    CHECK(made() == 3 && !job_done(largest) && job_held(largest) && jobs_starved());
+    in_use = 4920;   // (as the largest are counted: 200 MB under what the console allows)
+    for (int i = 0; i < 3; i++) jobs_tick();
+    CHECK(job_wait_most(largest, 4));
     jobs_tick();
-    CHECK(job_held(next_large));
-    level = 0;
-    job_wait(next_large);
+    CHECK(!jobs_starved());
+    // (room again: what waits next, once it is short, waits all of its time)
+    in_use = 4940;
+    const JobRef anew = job_push(work, false, 18, false, 82 * 1024);
+    for (int i = 0; i < 3; i++) jobs_tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    CHECK(job_held(anew));
+    in_use = 0, level = 0;
+    job_wait(anew);
+    CHECK(pressure_takes(0) == 200 && pressure_takes(33 * 1024) == 113 && pressure_takes(82 * 1024) == 162 && pressure_takes(400 * 1024) == 200);
+    CHECK(pressure_waited_next(19) == 0 && pressure_waited_next(20) == 18 && pressure_waited_next(500) == 18);
+    GiveHelps give;
+    const int64_t second = 1'000'000'000;
+    CHECK(give.may(second));
+    give.gave(4980, 4940, second);   // (40 MB came back: some more may go)
+    CHECK(give.may(second));
+    give.gave(4970, 4970, 2 * second);
+    CHECK(!give.may(3 * second) && !give.may(61 * second) && give.may(62 * second));
+    give.gave(4960, 4985, 70 * second);   // (what else runs took more than they gave)
+    CHECK(!give.may(100 * second) && give.may(130 * second));
     NoRoom no;
     const int64_t ms = 1'000'000;
     CHECK(!no.waits(100, 200, 0));
@@ -406,6 +441,44 @@ int main() {
     CHECK(tries == 10);
     for (uint64_t i = 0; i < 5000; i++) no.refused(i * 2, i * 2 + 1, 2000 * ms);
     CHECK(no.waits(9998, 9999, 2001 * ms) && no.waits(0, 1, 2001 * ms));
+    // (two stuck large pipelines at level 0, 3857 MB: a 2nd/3rd large one waits while small and translation finish; then it runs)
+    CHECK(pressure_another_large(4100, 0, 9));
+    CHECK(pressure_another_large(4100, 5024, 0));
+    CHECK(pressure_another_large(3800, 5024, 1));
+    CHECK(!pressure_another_large(3857, 5024, 1));
+    CHECK(!pressure_another_large(3857, 5024, 2));
+    CHECK(!pressure_another_large(4500, 5024, 1));
+    CHECK(pressure_another_large(3200, 5024, 2));
+    {
+        in_use = 3857, level = 0;
+        std::atomic<bool> go{false};
+        std::atomic<int> started{0};
+        auto block_large = [&] {
+            started++;
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        const JobRef l1 = job_push(block_large, false, 101, false, 102400);
+        for (int t = 0; started < 1 && t < 500; t++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(started == 1);
+        for (int i = 0; i < 3; i++) jobs_tick();   // (becomes stuck, slow_large_jobs() == 1)
+        const JobRef l2 = job_push([] {}, false, 102, false, 97 * 1024);
+        const JobRef sm = job_push([] {}, false, 104, true, 8 * 1024);
+        const JobRef tr = job_push([] {}, false, 0, false, 0);
+        CHECK(job_wait_for(sm, 1000));
+        CHECK(job_wait_for(tr, 1000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!job_done(l2));
+        go = true;
+        job_wait(l1);
+        CHECK(job_wait_for(l2, 2000));
+        // (at level 3, even a small pipeline waits for memory instead of entering XBSC_XS.dll past the limit)
+        in_use = 5073, level = 3;
+        const JobRef sm3 = job_push([] {}, false, 105, true, 4 * 1024);
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(!job_done(sm3) && job_held(sm3) && !job_wait_most(sm3, 2, true));
+        in_use = 0, level = 0;
+        CHECK(job_wait_for(sm3, 2000));
+    }
     puts("ok");
     fflush(stdout);
     _Exit(0);

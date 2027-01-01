@@ -189,6 +189,7 @@ void trials_read() {
 void file_open() {
     if (file_tried) return;
     file_tried = true;
+    if (file.f) return;   // (asked again after the draws' trial: this run has it open, and its own lock would refuse it)
     if (env_on("RX_D3D12_NO_PIPELINE_STORE")) return logf("d3d12: the pipeline store is off (RX_D3D12_NO_PIPELINE_STORE=1)");
     // (the Xbox's driver: the device was lost, "driver internal error", right after the first pipelines were made with the store
     // open, in every such run, and in none where the store's file did not open. RX_D3D12_PIPELINE_STORE=1 tries it there)
@@ -200,7 +201,8 @@ void file_open() {
     const int mb = std::max(env_int("RX_D3D12_PIPELINE_STORE_MB", 4096), 1);
     // (on trial another translator's file starts again: its shaders are asked for no more, and would keep the room from the new ones)
     const std::string path = cache_file("longshot_d3d12_pipelines.bin");
-    const int lock = cache_lock(path);
+    static int lock = -2;
+    if (lock != 1) lock = cache_lock(path);   // (once held: a second trial pass would be refused by its own lock)
     if (!lock) return logf("d3d12: the pipeline store: another Longshot uses %s (its lock is held): off for this run", path.c_str());
     if (lock < 0) logf("d3d12: the pipeline store: %s.lock does not open: the file is used without its lock", path.c_str());
     const int64_t t0 = work_clock();
@@ -650,9 +652,13 @@ bool warm_give() {
     const auto let_go = [](ID3D12PipelineState* p) { p->Release(); };
     size_t n = warm.drop(let_go);
     const bool slow = !n;
+    static GiveHelps helps;   // (replay_mu)
+    if (slow && !helps.may(work_clock())) return false;
+    const uint64_t before = process_memory_mb();
     if (slow) n = warm.drop(let_go, true, 8);
     if (!n) return false;
     const uint64_t mb = memory_recount_mb();
+    if (slow) helps.gave(before, mb, work_clock());
     static std::atomic<int> told{0};
     if (told++ < 32)
         logf("d3d12: %zu %spipelines made ahead that no draw asked for yet are let go for a render target (%llu MB in use after it)", n,

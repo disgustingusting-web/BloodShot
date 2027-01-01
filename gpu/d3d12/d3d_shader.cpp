@@ -39,6 +39,7 @@
 #include "shader_recompiler/program_header.h"
 
 #include "d3d_shader.h"
+#include "d3d_handle_table.h"   // stamp:
 #include "d3d_dxil_hash.h"
 #include "d3d_pointer_table.h"
 #include "d3d_retry.h"
@@ -1144,9 +1145,12 @@ uint64_t graphics_key(const Code& vs, const Code* fs, const uint32_t vattr[16], 
 uint32_t descriptor_handle(const State& s, const Stage& st, const Shader::TextureDescriptor& d) {
     if (d.handle_program != ~0U) return stage_handle(s, st, d.handle_program, 0);
     if (d.handle_is_pointer_word) return 0;   // (a pointer, never a handle: no texture)
+    // (nor this: it changes with the buffer, and a variant was translated anew for each type of texture its low bits named)
+    if (st.nvn_stage == 1 && handle_is_storage_pointer(st.info, d, 0)) return 0;   // stamp:
     uint32_t h = stage_cbuf_word(s, st, d.cbuf_index, d.cbuf_offset);
     if (d.has_secondary)
         h = h << d.shift_left | stage_cbuf_word(s, st, d.secondary_cbuf_index, d.secondary_cbuf_offset) << d.secondary_shift_left;
+    else if (d.shift_single_word) h <<= d.shift_left;   // stamp:
     return h;
 }
 uint32_t descriptor_handle(const State& s, const Stage& st, const Shader::ImageDescriptor& d) {
@@ -1894,6 +1898,7 @@ void translate_into(Program& p, const State& s, const Code* vsc, const Code* fsc
     auto back = std::make_shared<Back>();
     try {
         const MayRunOut put_off;   // stamp:
+        if (memory_level() >= 3 && !memory_there(16u << 20, 0) && t_may_run_out) throw std::bad_alloc();   // stamp:
         int questions = 0;
         if (csc) {
             Env env{s, *csc, Shader::Stage::Compute};
@@ -2191,6 +2196,7 @@ void translate_mesh_into(Program& p, const State& s, const Code* task, const Cod
     auto back = std::make_shared<MeshBack>();
     try {
         const MayRunOut put_off;   // stamp:
+        if (memory_level() >= 3 && !memory_there(16u << 20, 0) && t_may_run_out) throw std::bad_alloc();   // stamp:
         int questions = 0;
         const std::array<u32, 3> regs = mesh_registers_of(task, mesh);
         if (task) {

@@ -145,6 +145,21 @@ void hos_alloc_gave_up(size_t n, const char *what) {
     hos_fatal(NULL, "out of memory (RAM plus swap): %s%s", what, size);
 #endif
 }
+/* (longshot) A thread or a fiber the game starts, and the Rust side's allocations, were not waited for: one refusal at the limit
+   ended the game at once (a fatal, or Rust's abort, which says nothing in the log) */
+int hos_memory_short(unsigned long error) {
+    return error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_OUTOFMEMORY || error == ERROR_NO_SYSTEM_RESOURCES ||
+           error == ERROR_COMMITMENT_LIMIT || error == ERROR_NOT_ENOUGH_QUOTA;
+}
+void hos_memory_wait(int tries, size_t size, const char *what) {
+    if (tries >= 100) {   /* (100 x 50 ms, as commit_wait) */
+        hos_alloc_gave_up(size, what);
+        return;   /* (it does not) */
+    }
+    static volatile LONG waits;
+    if (!tries && InterlockedIncrement(&waits) <= 8) hos_log("mem: %s: refused at the commit limit, waited for", what);
+    Sleep(50);
+}
 void *hos_xmalloc(size_t size, const char *what) {
     void *p = alloc_try('m', NULL, 1, size, what);
     return p || !size ? p : hos_alloc_failed('m', NULL, 1, size, what);
@@ -356,6 +371,14 @@ void hos_crash_record_fatal(const uint64_t *guest_registers, int reason) {
     hos_crash_record_write(&context);
 }
 
+#ifdef LONGSHOT_UWP
+#ifdef _MSC_VER
+static __declspec(thread) int uwp_veh_skip_restart;
+#else
+static __thread int uwp_veh_skip_restart;
+#endif
+#endif
+
 #ifdef _WIN32
 /* (longshot) The x64 stack walks below (the crash report's, HOS_SAMPLE's and HOS_SAMPLE_ALL's) go one frame at a time
    through unwind_step, which reads only the walked thread's own stack. RtlVirtualUnwind reads the frame's saved registers
@@ -455,8 +478,10 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
         GetModuleFileNameA(mod, name, MAX_PATH);
     const char *base = strrchr(name, '\\');
     const uint64_t addr = rec->NumberParameters > 1 ? rec->ExceptionInformation[1] : 0;
-    hos_log("CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", rec->ExceptionCode,
-            rec->NumberParameters > 1 && rec->ExceptionInformation[0] == 1 ? "write" : "read",
+    const char *op = rec->NumberParameters > 1 && rec->ExceptionInformation[0] == 1   ? "write"
+                     : rec->NumberParameters > 1 && rec->ExceptionInformation[0] == 8 ? "exec"
+                                                                                      : "read";
+    hos_log("CRASH: exception %#lx (%s %#llx, guest %#llx) at %s+%#llx", rec->ExceptionCode, op,
             (unsigned long long)addr, (unsigned long long)(addr - (uint64_t)A64_MEM), base ? base + 1 : name,
             (unsigned long long)(rip - (uint64_t)mod));
     hos_log_flush();   /* (what crashed is kept even when the report below crashes in turn) */
@@ -530,8 +555,10 @@ static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
     void hos_hostcall_stats(void);
     hos_hostcall_stats();   /* (HOS_HOSTCALL_STATS=1: the host calls made, and the last 256 of them) */
 #ifdef LONGSHOT_UWP
-    void hos_uwp_crashed(void);
-    hos_uwp_crashed();
+    if (!uwp_veh_skip_restart) {
+        void hos_uwp_crashed(void);
+        hos_uwp_crashed();
+    }
 #endif
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -567,10 +594,21 @@ static DWORD WINAPI stats_after(void *p) {
 }
 
 /* heap corruption and fail-fast reports go to the process's end without reaching the unhandled filter: reported here
-   first (the backtrace is where the heap noticed, after the bad write) */
+   first (the backtrace is where the heap noticed, after the bad write). On Xbox UWP, SetUnhandledExceptionFilter is
+   bypassed for hardware exceptions too, so log them here without forcing restart in case SEH catches one */
 static LONG CALLBACK report_fatal(EXCEPTION_POINTERS *info) {
     const DWORD code = info->ExceptionRecord->ExceptionCode;
     if (code == 0xC0000374 || code == 0xC0000409) report_crash(info);
+#ifdef LONGSHOT_UWP
+    else if (code == 0xC0000005 || code == 0xC000001D || code == 0xC0000094 || code == 0xC0000096 || code == 0xC00000FD) {
+        static volatile LONG seen = 0;
+        if (InterlockedIncrement(&seen) <= 4) {
+            uwp_veh_skip_restart = 1;
+            report_crash(info);
+            uwp_veh_skip_restart = 0;
+        }
+    }
+#endif
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

@@ -95,7 +95,10 @@ std::uintmax_t folder_bytes(const fs::path& p) {
     for (fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code e2;
-        if (it->is_regular_file(e2)) n += it->file_size(e2);
+        if (it->is_regular_file(e2)) {
+            const std::uintmax_t size = it->file_size(e2);
+            if (!e2) n += size;
+        }
     }
     return n;
 }
@@ -175,6 +178,10 @@ bool optimised_copy(const fs::path& romfs) {
     std::error_code ec;
     return prefixed(romfs, L"romfs-optimised") || fs::exists(romfs / "YeetShot-romfs-optimised.txt", ec);
 }
+bool optimised_by_old_tool(const fs::path& romfs) {
+    std::error_code ec;
+    return optimised_copy(romfs) && !fs::exists(romfs / "YeetShot-mips.txt", ec) && !ec;
+}
 static std::string size_table(const fs::path& romfs) {
     std::error_code ec;
     for (fs::directory_iterator it(romfs / "System" / "Resource", fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
@@ -197,6 +204,10 @@ fs::path original_of(const fs::path& copy, const std::vector<fs::path>& found) {
 fs::path work_folder(const fs::path& drive) { return drive / "Longshot" / "work"; }
 fs::path game_out(const fs::path& drive) { return drive / "Longshot" / "game"; }
 fs::path module_path(const fs::path& drive) { return game_out(drive) / "longshot_game.dll"; }
+fs::path log_folder(const fs::path& drive, const fs::path& local_state, const std::string& log_storage) {
+    if (log_storage == "internal" || drive.empty()) return local_state.empty() ? fs::path{} : local_state / "Longshot";
+    return drive / "Longshot";
+}
 
 fs::path built_with_path(const fs::path& drive) { return game_out(drive) / "built_with.txt"; }
 

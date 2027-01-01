@@ -240,6 +240,7 @@ static void insert_locked(Obj *o, int64_t *compact_ns) {
     if (!table || used * 2 >= cap) {
         uint64_t ncap = cap ? cap * 2 : 1 << 16;
         Table *t = (Table *)calloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t)));
+        if (!t) hos_fatal(NULL, "os: out of memory for the sync object table");
         Obj **nt = t->slot;
         t->cap = ncap;
         uint64_t *nk = table_keys_of(t);
@@ -1585,8 +1586,7 @@ HLE(_ZN2nn2os24TryAcquireLightSemaphoreEPNS0_18LightSemaphoreTypeE) { RET(sema_a
 static void queue_init(uint64_t key, int capacity) {
     Obj *q = fresh(key, K_QUEUE);
     q->qcap = capacity > 0 ? capacity : 1;
-    q->q = (uint64_t *)calloc(q->qcap, 8);
-    if (!q->q) hos_fatal(NULL, "os: message queue of %d entries", q->qcap);   /* (longshot: was written through NULL) */
+    q->q = (uint64_t *)hos_xcalloc(q->qcap, 8, "a message queue");   /* (longshot: was written through NULL) */
 }
 /* (mkw-recomp) HOS_QUEUE_TRACE=1: the first 400 puts (thread, queue, value) */
 static void queue_trace(Obj *q, uint64_t v, const char *what) {
@@ -1808,8 +1808,11 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     Obj *mw = obj(ARG(0), K_MULTIWAIT), *h = obj(ARG(1), K_HOLDER);
     AcquireSRWLockExclusive(&mw_lock);
     if (mw->nlinks == mw->caplinks) {
-        mw->caplinks = mw->caplinks ? mw->caplinks * 2 : 8;
-        mw->links = (Obj **)realloc(mw->links, mw->caplinks * sizeof *mw->links);
+        const int ncap = mw->caplinks ? mw->caplinks * 2 : 8;
+        Obj **grown = (Obj **)realloc(mw->links, (size_t)ncap * sizeof *grown);
+        if (!grown) hos_fatal(NULL, "os: out of memory for multi-wait links");
+        mw->links = grown;
+        mw->caplinks = ncap;
     }
     mw->links[mw->nlinks++] = h;
     h->mw = mw;
@@ -1817,8 +1820,9 @@ HLE(_ZN2nn2os19LinkMultiWaitHolderEPNS0_13MultiWaitTypeEPNS0_19MultiWaitHolderTy
     ReleaseSRWLockExclusive(&mw_lock);
 }
 HLE(_ZN2nn2os21UnlinkMultiWaitHolderEPNS0_19MultiWaitHolderTypeE) {
-    Obj *h = obj(ARG(0), K_HOLDER), *mw = h->mw;
+    Obj *h = obj(ARG(0), K_HOLDER);
     AcquireSRWLockExclusive(&mw_lock);
+    Obj *mw = h->mw;
     if (mw) {
         for (int i = 0; i < mw->nlinks; i++)
             if (mw->links[i] == h) { mw->links[i] = mw->links[--mw->nlinks]; break; }
@@ -1879,8 +1883,11 @@ HLE(_ZN2nn2os22MoveAllMultiWaitHolderEPNS0_13MultiWaitTypeES2_) {
     AcquireSRWLockExclusive(&mw_lock);
     for (int i = 0; i < from->nlinks; i++) {
         if (to->nlinks == to->caplinks) {
-            to->caplinks = to->caplinks ? to->caplinks * 2 : 8;
-            to->links = (Obj **)realloc(to->links, to->caplinks * sizeof *to->links);
+            const int ncap = to->caplinks ? to->caplinks * 2 : 8;
+            Obj **grown = (Obj **)realloc(to->links, (size_t)ncap * sizeof *grown);
+            if (!grown) hos_fatal(NULL, "os: out of memory for multi-wait links");
+            to->links = grown;
+            to->caplinks = ncap;
         }
         to->links[to->nlinks++] = from->links[i];
         from->links[i]->mw = to;

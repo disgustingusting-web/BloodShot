@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 #ifdef __AVX2__
 #include <immintrin.h>
@@ -70,6 +71,61 @@ inline bool copy_merge(uint8_t* g, uint8_t* c, uint8_t* b, size_t n) {
     return any;
 }
 
+/// The whole blocks [first, second) to open next in a pool that is open in runs (sorted, r->lo and r->hi), so that one buffer holds
+/// [lo, hi) of it: with the runs it reaches into, whose place it takes, and room past it, a quarter of it and 1 MB at least, up to
+/// the pool's end. parts: a pool there was no room for whole. A run beside it stays as it is then: every neighbour taken in would be
+/// copied again, both copies there at once, until the parts are the whole pool there is no room for
+template <class Runs>
+std::pair<uint64_t, uint64_t> next_run(const Runs& runs, uint64_t lo, uint64_t hi, uint64_t end, uint64_t block, bool parts) {
+    uint64_t a = lo & ~(block - 1), b = std::min((hi + block - 1) & ~(block - 1), end);
+    const auto hull = [&] {
+        for (bool more = true; more;) {
+            more = false;
+            for (const auto& r : runs)
+                if ((parts ? r->lo < b && r->hi > a : r->lo <= b && r->hi >= a) && (r->lo < a || r->hi > b))
+                    a = std::min(a, r->lo), b = std::max(b, r->hi), more = true;
+        }
+    };
+    hull();
+    uint64_t to = std::min(end, b + std::max<uint64_t>(1ull << 20, (b - a) / 4 & ~(block - 1)));
+    if (parts)
+        for (const auto& r : runs)
+            if (r->lo >= b) to = std::min(to, r->lo);
+    b = to;
+    if (!parts) hull();
+    return {a, b};
+}
+
+/// Whether all n bytes at p are zero
+inline bool block_all_zero(const uint8_t* p, size_t n) {
+    return !n || (!p[0] && (n == 1 || !std::memcmp(p, p + 1, n - 1)));
+}
+
+/// Merge adjacent sorted runs separated by the smallest gaps until at most max_runs remain
+inline void coalesce_runs(std::vector<std::pair<uint64_t, uint64_t>>& runs, size_t max_runs) {
+    while (runs.size() > max_runs) {
+        size_t best = 0;
+        uint64_t best_gap = runs[1].first - runs[0].second;
+        for (size_t i = 1; i + 1 < runs.size(); ++i) {
+            const uint64_t gap = runs[i + 1].first - runs[i].second;
+            if (gap < best_gap) best = i, best_gap = gap;
+        }
+        runs[best].second = runs[best + 1].second;
+        runs.erase(runs.begin() + (std::ptrdiff_t)(best + 1));
+    }
+}
+
+/// How many of the n bytes at p are in blocks of 64 KB with nothing but zeros in them
+inline uint64_t zero_blocks(const uint8_t* p, uint64_t n) {
+    constexpr uint64_t kBlock = 64 << 10;
+    uint64_t zero = 0;
+    for (uint64_t at = 0; at < n; at += kBlock) {
+        const size_t k = (size_t)std::min(kBlock, n - at);
+        if (block_all_zero(p + at, k)) zero += k;
+    }
+    return zero;
+}
+
 class CopyPools {
 public:
     static constexpr uint64_t kPage = 4096, kSmall = 256 << 10;
@@ -81,14 +137,15 @@ public:
 
     /// Guest memory [lo, hi) (whole pages, at g) copied into c (zeros until now), which the GPU uses from now on. An older copy of some of it is
     /// what those bytes come from, and what the GPU still writes there by fence value `value` is brought over when it passed.
-    /// What the older copy holds outside [lo, hi) stays its own (a pool beside this one)
-    void add(uint64_t lo, uint64_t hi, uint8_t* g, uint8_t* c, uint64_t value) {
+    /// What the older copy holds outside [lo, hi) stays its own (a pool beside this one). empty: how much of it holds nothing but zeros
+    void add(uint64_t lo, uint64_t hi, uint8_t* g, uint8_t* c, uint64_t value, uint64_t* empty = nullptr) {
         if (lo >= hi) return;
         const Front lk(*this);
         for (uint64_t at = 0; at < hi - lo;) {
             bool held = true;
             const uint64_t n = alike(g + at, hi - lo - at, &held);
             if (held) std::memcpy(c + at, g + at, (size_t)n);
+            if (empty) *empty += held ? zero_blocks(g + at, n) : n;
             at += n;
         }
         std::vector<std::unique_ptr<Run>> rest;
@@ -127,6 +184,7 @@ public:
     /// rest, with the game's pool freed, dropped
     void drop(const uint8_t* c, uint64_t n) {
         const Front lk(*this);
+        bool freed = false;
         const auto in = [&](const Run& r) { return r.c >= c && r.c < c + n; };
         for (size_t i = 0; i < old.size();) {
             if (!in(*old[i])) {
@@ -134,7 +192,7 @@ public:
                 continue;
             }
             bring(*old[i]);
-            free_bases(*old[i]);
+            if (free_bases(*old[i])) freed = true;
             old.erase(old.begin() + (std::ptrdiff_t)i);
         }
         for (auto it = runs.begin(); it != runs.end();) {
@@ -143,9 +201,10 @@ public:
                 continue;
             }
             flag(*it->second, false);
-            free_bases(*it->second);
+            if (free_bases(*it->second)) freed = true;
             it = runs.erase(it);
         }
+        if (freed && cap_hit) retry_third();
     }
 
     /// Work recorded for fence value `value` may write [lo, hi). One thread at a time (the replay's: a draw's written views, most of
@@ -208,13 +267,14 @@ public:
         {
             std::lock_guard lk(mu);
             passed = std::max(passed, value);
+            bool freed = false;
             for (size_t i = 0; i < old.size();) {
                 if (old[i]->until > value) {
                     i++;
                     continue;
                 }
                 bring(*old[i]);
-                free_bases(*old[i]);
+                if (free_bases(*old[i])) freed = true;
                 old.erase(old.begin() + (std::ptrdiff_t)i);
             }
             due.clear();
@@ -228,6 +288,7 @@ public:
                 else due.push_back({lo, hi});
                 it = it->second < value ? written.erase(it) : std::next(it);
             }
+            if (freed && cap_hit) retry_third();
         }
         for (const auto& [lo, hi] : due)
             for (uint64_t p = lo; p < hi; p += kSlice) {
@@ -357,13 +418,23 @@ private:
     void third(uint64_t lo, uint64_t hi) {
         each(lo, hi, [&](Run& r, uint64_t p) {
             auto& b = r.base[(p - r.lo) / kPage];
-            if (b || bases + kPage > cap) return;
+            if (b) return;
+            if (bases + kPage > cap) {
+                cap_hit = true;
+                return;
+            }
             b = std::make_unique<uint8_t[]>(kPage);
             // (the copy, not guest memory: a word the CPU wrote since the last collection still has to go across)
             std::memcpy(b.get(), r.c + (p - r.lo), kPage);
             bases += kPage;
             flag(p, true);
         });
+    }
+    /// Re-try third copies for tracked ranges once retiring or dropping freed base pages (mu held)
+    void retry_third() {
+        cap_hit = false;
+        for (const auto& [range, last] : written) third(range.first, range.second);
+        for (const Marked& m : large) third(m.lo, m.hi);
     }
     /// What the GPU wrote in page p, if anything (whether it did), to guest memory: which is not looked at otherwise, as what the
     /// CPU wrote there comes with the collection of its writes
@@ -402,9 +473,11 @@ private:
             }
         }
     }
-    void free_bases(Run& r) {
+    bool free_bases(Run& r) {
+        bool freed = false;
         for (auto& b : r.base)
-            if (b) b.reset(), bases -= kPage;
+            if (b) b.reset(), bases -= kPage, freed = true;
+        return freed;
     }
     void flag(Run& r, bool on) {
         for (uint64_t p = r.lo; p < r.hi; p += kPage)
@@ -434,6 +507,7 @@ private:
     std::array<Marked, 256> marked{};                // (mark's: the ranges marked last)
     std::atomic<int> waiting{0};
     std::atomic<uint64_t> bases{0};
+    bool cap_hit = false;
     const uint64_t cap;
     const HeldAt held_at;
     std::atomic<std::atomic<uint64_t>*> flags[kChunks]{};

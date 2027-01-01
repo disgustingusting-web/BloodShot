@@ -1,6 +1,11 @@
 """The ROMFS optimiser, as the Xbox app and the PC program run it, on a made-up ROMFS (no game file):
 - a file that holds a texture of one mip (downscaled) and one of several (its top mips dropped) gets both, and every mip
   pointer left in it still points at its own texture's bytes;
+- a texture behind one whose mips were dropped is found where its bytes now are, whether it lost a mip of its own or not, in every
+  layer; and one texel is the least a side comes down to (a 64x2 one came to a height of 0);
+- a ROMFS made by the tool that got those wrong is known by the mark it lacks (YeetShot-mips.txt);
+- the tool that works from a .nup reads the game's dictionaries, and says so and stops when it cannot;
+- a baked lightmap that cannot be read is said, and the rest are still made smaller;
 - an interface picture is made smaller by averaging its pixels, not by dropping blocks of them (the title's logo was a
   mosaic), a message window keeps its size, and without the decoder the blocks are dropped as before;
 - with one worker, which is all a console can run, each script says how far it is while it works, not once it is done;
@@ -45,7 +50,7 @@ def check(ok, what):
 
 
 def bntx(textures):
-    """A BNTX of (width, height, block height log2, [each mip's bytes], its format: BC7, its name: none) textures"""
+    """A BNTX of (width, height, block height log2, [each mip's bytes], its format: BC7, its name: none, its layers: 1) textures"""
     array = 0x40
     heads = []
     at = array + 8 * len(textures)
@@ -69,11 +74,15 @@ def bntx(textures):
             struct.pack_into("<Q", out, o + 0x60, len(out))
             out += struct.pack("<H", len(more[1])) + more[1].encode()
         struct.pack_into("<I", out, o + 0x34, bh)
-        struct.pack_into("<II", out, o + 0x50, sum(map(len, mips)), 0x200)
+        layers = more[2] if len(more) > 2 else 1
+        struct.pack_into("<I", out, o + 0x30, layers)
+        struct.pack_into("<II", out, o + 0x50, sum(map(len, mips)) * layers, 0x200)
         out.extend(b"\0" * (-len(out) & 0x1FF))
         for n, m in enumerate(mips):
             struct.pack_into("<Q", out, o + 0x2A0 + 8 * n, len(out))
             out += m
+        for layer in range(1, layers):   # (the next layers: the same letters in lower case)
+            out += b"".join(m.lower() for m in mips)
     end = len(out)
     struct.pack_into("<Q", out, brtd + 8, end - brtd)
     rlt = end + (-end & 0xF)
@@ -100,6 +109,31 @@ chain = (64, 64, 0, [b"B" * 4096, b"C" * 1024, b"D" * 512])
 deep = (1024, 1024, 0, [bytes([97 + i]) * max(512, 1048576 >> 2 * i) for i in range(7)])   # (a .. g)
 mixed = bntx([single, chain])
 assert textures(mixed) == [(256, 256, "A"), (64, 64, "BCD")]
+
+import bntx_mipdrop2  # noqa: E402
+
+
+def dropped(texs, passes):
+    b = bntx(texs)
+    for _ in range(passes):
+        b = bntx_mipdrop2.drop_bytes(b) or b
+    return b
+
+
+strip = (64, 2, 0, [b"P" * 1024, b"Q" * 512, b"R" * 512, b"S" * 512, b"T" * 512, b"U" * 512, b"V" * 512])
+other = (128, 128, 0, [b"E" * 16384, b"F" * 4096, b"G" * 1024, b"H" * 512])
+got = textures(dropped([chain, other, single, chain], 1))
+check(got == [(32, 32, "CD"), (64, 64, "FGH"), (256, 256, "A"), (32, 32, "CD")],
+      "every texture behind one whose mip was dropped is still found, with a mip dropped or not: %s" % got)
+got = textures(dropped([other, chain, single], 5))
+check(got == [(16, 16, "H"), (16, 16, "D"), (256, 256, "A")], "and after five passes: %s" % got)
+got = textures(dropped([strip], 5))
+check(got == [(2, 1, "UV")], "a thin texture keeps a height: %s" % got)
+layered = dropped([(64, 64, 0, [b"B" * 4096, b"C" * 1024, b"D" * 512], BC7, "", 3), other], 1)
+at = struct.unpack_from("<Q", layered, struct.unpack_from("<Q", layered, 0x40)[0] + 0x2A0)[0]
+check(textures(layered) == [(32, 32, "CD"), (64, 64, "FGH")] and layered[at:at + 4608] == (b"C" * 1024 + b"D" * 512 + (b"c" * 1024 + b"d" * 512) * 2),
+      "and a texture of three layers loses its first mip in each: %s" % textures(layered))
+check(bntx_mipdrop2.drop_bytes(b"\0" * 4096) is None and bntx_mipdrop2.drop_bytes(b"BNTX") is None, "what is no BNTX is left alone")
 
 import bntx_downscale  # noqa: E402
 small, changed = bntx_downscale.downscale_bntx(mixed, is_ui=False)
@@ -133,6 +167,15 @@ def picture(b, decode, bpb):
     return np.frombuffer(decode(lin, w, h), dtype=np.uint8).reshape(h, w, 4)[:, :, [2, 1, 0, 3]].astype(int)
 
 
+def sarc(files):
+    """A SARC of these files"""
+    from hookymod.sarc import SarcArchive
+    a = SarcArchive()
+    for k, v in files.items():
+        a.add(k, v)
+    return a.build()
+
+
 form = lambda b: struct.unpack_from("<I", b, struct.unpack_from("<Q", b, struct.unpack_from("<I", b, 0x28)[0])[0] + 0x1C)[0]  # noqa: E731
 want = ui_shrink.shrink(art, 4).astype(int)
 flat = np.zeros((8, 8, 4), dtype=np.uint8)
@@ -141,6 +184,23 @@ flat[:, 4:] = 0, 0, 0, 0
 check(ui_shrink.shrink(flat, 8)[0, 0].tolist() == [200, 100, 50, 128], "a cut-out's edge keeps its colour, not the clear pixels' black")
 bc3 = laid_out(ui_shrink._encode_bc3_blocks(ui_shrink._to_blocks(art, 4)), 1024, 256, 16, 3)
 logo = bntx([(1024, 256, 3, [bc3], BC3, "Logo_Title"), chain])
+# (the PC's better one, without its decoder and Pillow, which a build machine has not: only where the textures end up is asked)
+import types  # noqa: E402
+without = {name: types.ModuleType(name) for name in ("texture2ddecoder", "PIL")}
+without["PIL"].Image = None
+had = {name: sys.modules.get(name) for name in without}
+sys.modules.update(without)
+import bntx_ui_hq  # noqa: E402
+for name, module in had.items():   # (what the checks after this import is the real one, or none)
+    if module is None:
+        del sys.modules[name]
+    else:
+        sys.modules[name] = module
+bntx_ui_hq.downscale_layer_hq = lambda raw, fmt, w, h, nw, nh, bh, new_bh: (
+    b"z" * bntx_downscale.gob_offsets((nw + 3) // 4, (nh + 3) // 4, 16, new_bh)[0], BC3)
+small, changed = bntx_ui_hq.process_bntx_ui_hq(logo)
+check(changed == 1 and textures(small) == [(256, 64, "z"), (64, 64, "BCD")],
+      "the PC's interface step moves the next texture's every mip too: %s" % textures(small))
 had = ui_shrink.decoder
 if had is None and os.environ.get("LONGSHOT_NEED_DECODER"):
     check(False, "texture2ddecoder is here (pip install texture2ddecoder)")
@@ -253,6 +313,111 @@ with tempfile.TemporaryDirectory() as tmp:
     check(size(at_once) < size(drop(romfs, Path(tmp) / "two-at-once", 2)), "and are smaller than two dropped")
     check(textures(zstandard.ZstdDecompressor().decompress(at_once["deep.bntx.zs"]))[0] == (32, 32, "fg"), "five of seven mips are gone")
     (romfs / "Tex/deep.bntx.zs").unlink()
+    check((Path(tmp) / "five-at-once/YeetShot-mips.txt").read_text(encoding="utf-8").startswith("2"), "the copy says which tool dropped its mips")
+
+    # (a .nup's own ROMFS: its dictionaries are in Pack/ZsDic.pack.zs, and a texture's frame names one)
+    import compress_extra_assets as extra  # noqa: E402
+    from hookymod.sarc import SarcArchive  # noqa: E402
+    from hookymod.zs import ZstdDicts  # noqa: E402
+    samples = [bntx([chain, other]) + bytes([i]) * 64 for i in range(40)]
+    if hasattr(zstandard, "train_dictionary"):
+        words = zstandard.train_dictionary(2048, samples).as_bytes()
+    else:   # (the console's Python: scripts/romfs-optimise/zstandard.py over its own compression.zstd)
+        import compression.zstd  # noqa: E402
+        words = compression.zstd.train_dict(samples, 2048).dict_content
+    words = words[:4] + struct.pack("<I", 1) + words[8:]   # (its number, after the magic)
+    pack = SarcArchive.parse(sarc({"zs.zsdic": words}))
+    known = ZstdDicts()
+    check(known.add("zs.zsdic", words), "the made-up dictionary is one")
+
+    def from_nup(name, zsdic):
+        files = {"Pack/ZsDic.pack.zs": zsdic, "Tex/a.bntx.zs": known.compress(bntx([chain, other]), dict_id=1)}
+        nup, idx = Path(tmp) / (name + ".nup"), Path(tmp) / (name + ".idx")
+        nup.write_bytes(b"".join(files.values()))
+        rows, names, at = b"", b"", 0
+        for k, v in files.items():
+            rows += struct.pack("<QQQIHBB", at, len(v), len(v), len(names), len(k), 0, 0)
+            names, at = names + k.encode(), at + len(v)
+        path = str(nup).encode()
+        head = bytearray(0x40)
+        head[:4] = b"LSRI"
+        struct.pack_into("<II", head, 4, 1, len(files))
+        struct.pack_into("<Q", head, 0x10, at)
+        struct.pack_into("<II", head, 0x38, len(path), len(names))
+        idx.write_bytes((bytes(head) + path).ljust((0x40 + len(path) + 7) // 8 * 8, b"\0") + rows + names)
+        ran = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "compress_extra_assets.py"), str(idx), str(Path(tmp) / name), "--jobs", "1",
+                              "--other-passes", "1"], capture_output=True, text=True, timeout=120)
+        return ran, Path(tmp) / name / "Tex/a.bntx.zs"
+
+    ran, made = from_nup("good", zs.compress(pack.build()))
+    check(ran.returncode == 0 and made.exists() and textures(known.decompress(made.read_bytes())) == [(32, 32, "CD"), (64, 64, "FGH")],
+          "a texture packed with the game's dictionary is read from the .nup and made smaller: %s" % (ran.stdout + ran.stderr)[-300:])
+    ran, made = from_nup("bad", zs.compress(b"no archive"))
+    check(ran.returncode not in (0, None) and "ZsDic" in ran.stderr and not made.exists(), "with no dictionary to read the tool stops and says so")
+    import compress_all_models  # noqa: E402
+    pack_raw = pack.build()
+    nup_dec = Path(tmp) / "models_dec.nup"
+    nup_dec.write_bytes(zs.compress(pack_raw))
+    raw_zs_len = nup_dec.stat().st_size
+    dicts_dec, raw_by_id = compress_all_models._load_dicts_from_nup(
+        str(nup_dec), [("Pack/ZsDic.pack.zs", 0, len(pack_raw), raw_zs_len, 1)])
+    check(bool(raw_by_id) and bool(dicts_dec.by_id), "compress_all_models loads a dictionary pack already decompressed by the index")
+    # (zstd_flag=1: read_entry already decompressed the outer frame, yielding raw BNTX/FRES bytes)
+    raw_bntx = bntx([chain, other])
+    comp_bntx = zs.compress(raw_bntx)
+    nup_z1, idx_z1 = Path(tmp) / "z1.nup", Path(tmp) / "z1.idx"
+    nup_z1.write_bytes(comp_bntx)
+    z1_name = "ui/layout2archive/common.product.a.bntx.zs"
+    z1_rows = struct.pack("<QQQIHBB", 0, len(raw_bntx), len(comp_bntx), 0, len(z1_name), 1, 0)
+    z1_path = str(nup_z1).encode()
+    z1_head = bytearray(0x40)
+    z1_head[:4] = b"LSRI"
+    struct.pack_into("<II", z1_head, 4, 1, 1)
+    struct.pack_into("<Q", z1_head, 0x10, len(comp_bntx))
+    struct.pack_into("<II", z1_head, 0x38, len(z1_path), len(z1_name))
+    idx_z1.write_bytes((bytes(z1_head) + z1_path).ljust((0x40 + len(z1_path) + 7) // 8 * 8, b"\0") + z1_rows + z1_name.encode())
+    ran_z1 = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "compress_extra_assets.py"), str(idx_z1),
+                             str(Path(tmp) / "z1_out"), "--jobs", "1", "--ui-passes", "1"],
+                            capture_output=True, text=True, timeout=120)
+    z1_made = Path(tmp) / "z1_out" / z1_name
+    check(ran_z1.returncode == 0 and z1_made.exists() and textures(zstandard.ZstdDecompressor().decompress(z1_made.read_bytes())) == [(32, 32, "CD"), (64, 64, "FGH")],
+          "compress_extra_assets handles a .nup entry already decompressed by read_entry: %s" % (ran_z1.stdout + ran_z1.stderr)[-300:])
+    r_ds = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "bntx_downscale.py"), str(idx_z1),
+                           str(Path(tmp) / "z1_ds"), "--jobs", "1"],
+                          capture_output=True, text=True, timeout=120)
+    check(r_ds.returncode == 0 and "err=0" in r_ds.stdout and "ERR " not in r_ds.stdout,
+          "bntx_downscale handles a .nup entry already decompressed by read_entry: %s" % (r_ds.stdout + r_ds.stderr)[-300:])
+    ui_hq_src = (SCRIPTS / "bntx_ui_hq.py").read_text(encoding="utf-8")
+    check(ui_hq_src.index("sys.path.insert(0, HERE)") < ui_hq_src.index("import zstandard as zstd"),
+          "bntx_ui_hq.py inserts its folder on sys.path before importing zstandard")
+    ui_out, old_ui = io.StringIO(), (sys.stdout, sys.argv)
+    sys.stdout, sys.argv = ui_out, ["bntx_ui_hq.py", str(idx_z1), str(Path(tmp) / "z1_ui")]
+    try:
+        bntx_ui_hq.main()
+    finally:
+        sys.stdout, sys.argv = old_ui
+    check("SKIP " in ui_out.getvalue(),
+          "bntx_ui_hq handles a .nup entry already decompressed by read_entry: %s" % ui_out.getvalue()[-300:])
+    compress_all_models._FILE = open(nup_z1, "rb")
+    try:
+        res_m = compress_all_models._work(("x.bfres.zs", str(Path(tmp) / "z1_m.bfres.zs"), 0, len(raw_bntx), len(comp_bntx), 1))
+        check(res_m[0] == "skip_bfres",
+              "compress_all_models._work handles a .nup entry already decompressed by read_entry: %s" % (res_m,))
+    finally:
+        compress_all_models._FILE.close()
+
+    lights = Path(tmp) / "lights/Tex"
+    lights.mkdir(parents=True)
+    broken = bytearray(bntx([single]))
+    struct.pack_into("<I", broken, 0x28, 0x7FFFFFF0)   # (its list of textures: past the file's end)
+    broken = zs.compress(bytes(broken))
+    (lights / "RBake_a.bntx.zs").write_bytes(broken)
+    (lights / "RBake_b.bntx.zs").write_bytes(zs.compress(bntx([single])))
+    ran = subprocess.run([sys.executable, "-I", "-B", str(SCRIPTS / "rbake_pass.py"), str(lights.parent), "--jobs", "1"],
+                         capture_output=True, text=True, timeout=120)
+    check("1 shrunk, 0 unchanged, 1 errors of 2" in ran.stdout and (lights / "RBake_a.bntx.zs").read_bytes() == broken and
+          textures(zstandard.ZstdDecompressor().decompress((lights / "RBake_b.bntx.zs").read_bytes())) == [(128, 128, "A")] and
+          len(list(lights.iterdir())) == 2, "a damaged lightmap stays as it is, and the others are still made: %s" % (ran.stdout + ran.stderr)[-300:])
 
     # (each script's own worker in place of the real one: what it has said by the time it takes the last file)
     os.environ["ROMFS_ROOT"] = str(romfs)

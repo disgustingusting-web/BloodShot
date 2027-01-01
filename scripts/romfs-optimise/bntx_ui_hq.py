@@ -15,15 +15,15 @@ import sys
 
 import numpy as np
 import texture2ddecoder
-import zstandard as zstd
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import zstandard as zstd
 from bntx_downscale import BLOCK_BYTES, gob_offsets, pick_bh_log2
 from compress_extra_assets import parse_index, read_entry
-from hookymod.zs import frame_info
+from hookymod.zs import frame_info, is_zstd
 from ui_shrink import KEEP_SIZE, _encode_bc3_blocks, _encode_bc4_blocks, _to_blocks
 
 
@@ -182,13 +182,15 @@ def process_bntx_ui_hq(src: bytes, scale_override: int = 0):
 
         if not did_scale:
             payload.extend(raw_data)
-        new_mips[brti] = new_mip0
+        new_mips[brti] = (mips, new_mip0 - mip0)
 
     if changed == 0:
         return None, 0
 
-    for brti, new_mip0 in new_mips.items():
-        struct.pack_into("<Q", out_head, brti + 0x2A0, new_mip0)
+    # (every mip of a texture moves with its first, as in bntx_downscale.py)
+    for brti, (mips, moved) in new_mips.items():
+        for at in range(brti + 0x2A0, brti + 0x2A0 + 8 * max(1, mips), 8):
+            struct.pack_into("<Q", out_head, at, struct.unpack_from("<Q", src, at)[0] + moved)
 
     new_brtd_end = brtd_data_start + len(payload)
     rlt_pad = (-new_brtd_end) & 0xF
@@ -235,10 +237,13 @@ def main():
             if not any(fl in low for fl in filters):
                 continue
             raw_zs = read_entry(f, off, sz, stored, zf)
-            did, _ = frame_info(raw_zs)
-            if did != 0:
-                continue
-            dec = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=1 << 30)
+            if is_zstd(raw_zs):
+                did, _ = frame_info(raw_zs)
+                if did != 0:
+                    continue
+                dec = zstd.ZstdDecompressor().decompress(raw_zs, max_output_size=1 << 30)
+            else:
+                dec = raw_zs
             out_dec, changed = process_bntx_ui_hq(dec, scale_override=args.scale)
             if out_dec is None:
                 print(f"SKIP {rel}", flush=True)
